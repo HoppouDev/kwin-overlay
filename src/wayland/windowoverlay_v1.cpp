@@ -11,8 +11,6 @@
 
 #include "wayland/qwayland-server-xx-window-overlay-v1.h"
 
-#include <QSet>
-
 #include <algorithm>
 
 namespace KWin
@@ -47,7 +45,7 @@ static bool matches(const WindowOverlayLayer &layer, WindowOverlayChannel channe
     if (!isEligible(layer, channel)) {
         return false;
     }
-    const bool inRegion = layer.containsInput && layer.containsInput(position);
+    const bool inRegion = layer.containsInput && layer.containsInput(layer.inputContext, position);
     switch (layer.input[channelIndex(channel)].area) {
     case WindowOverlayArea::None:
         return false;
@@ -59,19 +57,20 @@ static bool matches(const WindowOverlayLayer &layer, WindowOverlayChannel channe
     return false;
 }
 
-QList<int> WindowOverlayRules::route(const QList<WindowOverlayLayer> &stack, WindowOverlayChannel channel, const QPointF &position, bool targetHit)
+QVarLengthArray<int, 8> WindowOverlayRules::route(std::span<const WindowOverlayLayer> stack, WindowOverlayChannel channel, const QPointF &position, bool targetHit)
 {
-    QList<int> receivers;
-    QSet<const void *> clients;
-    for (int i = stack.size() - 1; i >= 0; --i) {
+    QVarLengthArray<int, 8> receivers;
+    for (int i = int(stack.size()) - 1; i >= 0; --i) {
         const WindowOverlayLayer &layer = stack[i];
         if (!matches(layer, channel, position, targetHit)) {
             continue;
         }
         // wl_pointer and wl_keyboard focus one surface per client, so a client only gets its
         // topmost overlay; the lower ones still block.
-        if (!clients.contains(layer.client)) {
-            clients.insert(layer.client);
+        const bool clientReceives = std::ranges::any_of(receivers, [&stack, &layer](int receiver) {
+            return stack[receiver].client == layer.client;
+        });
+        if (!clientReceives) {
             receivers.append(i);
         }
         if (layer.input[channelIndex(channel)].propagation == WindowOverlayPropagation::Block) {
@@ -84,7 +83,7 @@ QList<int> WindowOverlayRules::route(const QList<WindowOverlayLayer> &stack, Win
     return receivers;
 }
 
-WindowOverlayInputState WindowOverlayRules::stateFor(const QList<WindowOverlayLayer> &stack, int index, WindowOverlayChannel channel)
+WindowOverlayInputState WindowOverlayRules::stateFor(std::span<const WindowOverlayLayer> stack, int index, WindowOverlayChannel channel)
 {
     const WindowOverlayLayer &layer = stack[index];
     if (!isEligible(layer, channel)) {
@@ -96,7 +95,7 @@ WindowOverlayInputState WindowOverlayRules::stateFor(const QList<WindowOverlayLa
     }
 
     bool shared = settings.propagation == WindowOverlayPropagation::Pass;
-    for (int i = index + 1; i < stack.size(); ++i) {
+    for (int i = index + 1; i < int(stack.size()); ++i) {
         const WindowOverlayLayer &higher = stack[i];
         if (!isEligible(higher, channel)) {
             continue;
@@ -383,12 +382,12 @@ WindowOverlayLayer WindowOverlayV1::layerState() const
     layer.targetActive = d->targetActive;
     layer.targetLocked = d->targetLocked;
     if (d->surface) {
-        const QPointF offset = this->offset();
-        QPointer<SurfaceInterface> surface = d->surface;
-        layer.containsInput = [surface, offset](const QPointF &position) {
-            return surface && surface->inputSurfaceAt(position - offset);
+        layer.containsInput = [](const void *context, const QPointF &position) {
+            const auto overlay = static_cast<const WindowOverlayV1 *>(context);
+            return overlay->surface() && overlay->surface()->inputSurfaceAt(position - overlay->offset());
         };
-        layer.inputBounds = d->surface->boundingRect().translated(offset);
+        layer.inputContext = this;
+        layer.inputBounds = d->surface->boundingRect().translated(offset());
     }
     return layer;
 }
@@ -422,10 +421,11 @@ void WindowOverlayV1::sendInputState(WindowOverlayChannel channel, WindowOverlay
     d->send_input_state(uint32_t(channel), uint32_t(state));
 }
 
-static QList<WindowOverlayLayer> layersOf(const QList<WindowOverlayV1 *> &stack)
+using LayerStack = QVarLengthArray<WindowOverlayLayer, 8>;
+
+static LayerStack layersOf(const QList<WindowOverlayV1 *> &stack)
 {
-    QList<WindowOverlayLayer> layers;
-    layers.reserve(stack.size());
+    LayerStack layers;
     for (WindowOverlayV1 *overlay : stack) {
         layers.append(overlay->layerState());
     }
@@ -435,8 +435,8 @@ static QList<WindowOverlayLayer> layersOf(const QList<WindowOverlayV1 *> &stack)
 QList<WindowOverlayV1 *> WindowOverlayV1::route(const QList<WindowOverlayV1 *> &stack, WindowOverlayChannel channel, const QPointF &position, bool targetHit)
 {
     QList<WindowOverlayV1 *> receivers;
-    const QList<int> indices = WindowOverlayRules::route(layersOf(stack), channel, position, targetHit);
-    for (int index : indices) {
+    const LayerStack layers = layersOf(stack);
+    for (int index : WindowOverlayRules::route(layers, channel, position, targetHit)) {
         receivers.append(index < 0 ? nullptr : stack[index]);
     }
     return receivers;
@@ -448,7 +448,8 @@ WindowOverlayInputState WindowOverlayV1::stateFor(const QList<WindowOverlayV1 *>
     if (index < 0) {
         return WindowOverlayInputState::Inactive;
     }
-    return WindowOverlayRules::stateFor(layersOf(stack), index, channel);
+    const LayerStack layers = layersOf(stack);
+    return WindowOverlayRules::stateFor(layers, index, channel);
 }
 
 bool WindowOverlayV1::takesAllPointerInput(const QList<WindowOverlayV1 *> &stack)

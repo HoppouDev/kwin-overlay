@@ -14,10 +14,11 @@
 #include <QPointer>
 #include <QSize>
 #include <QUuid>
+#include <QVarLengthArray>
 
 #include <array>
-#include <functional>
 #include <memory>
+#include <span>
 
 struct wl_client;
 
@@ -69,8 +70,10 @@ struct WindowOverlayLayer
     bool visible = true;
     bool targetActive = false;
     bool targetLocked = false;
-    // Whether the overlay's input region contains a point in target surface coordinates.
-    std::function<bool(const QPointF &)> containsInput;
+    // Whether the overlay's input region contains a point in target surface coordinates. A plain
+    // function and context instead of a std::function: routing runs on every pointer motion.
+    bool (*containsInput)(const void *context, const QPointF &position) = nullptr;
+    const void *inputContext = nullptr;
     // Bounds of the overlay's input region in target surface coordinates.
     RectF inputBounds;
 };
@@ -87,8 +90,8 @@ namespace WindowOverlayRules
  * for the window itself. @p targetHit tells whether the window itself would get the input at
  * @p position; it is ignored for the keyboard.
  */
-KWIN_EXPORT QList<int> route(const QList<WindowOverlayLayer> &stack, WindowOverlayChannel channel, const QPointF &position, bool targetHit);
-KWIN_EXPORT WindowOverlayInputState stateFor(const QList<WindowOverlayLayer> &stack, int index, WindowOverlayChannel channel);
+KWIN_EXPORT QVarLengthArray<int, 8> route(std::span<const WindowOverlayLayer> stack, WindowOverlayChannel channel, const QPointF &position, bool targetHit);
+KWIN_EXPORT WindowOverlayInputState stateFor(std::span<const WindowOverlayLayer> stack, int index, WindowOverlayChannel channel);
 
 }
 

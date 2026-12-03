@@ -46,9 +46,11 @@ static QList<WindowOverlayLayer> makeStack(const QList<LayerSpec> &specs, Channe
         layer.targetActive = spec.active;
         layer.targetLocked = spec.locked;
         layer.inputBounds = spec.region;
-        layer.containsInput = [region = spec.region](const QPointF &position) {
-            return region.contains(position);
+        // The specs outlive the stack: they belong to the test function's data.
+        layer.containsInput = [](const void *context, const QPointF &position) {
+            return static_cast<const RectF *>(context)->contains(position);
         };
+        layer.inputContext = &spec.region;
         stack.append(layer);
     }
     return stack;
@@ -139,7 +141,8 @@ void TestWindowOverlayRoute::testRoute()
     QFETCH(bool, targetHit);
     QFETCH(QList<int>, expected);
 
-    QCOMPARE(WindowOverlayRules::route(makeStack(stack, channel), channel, position, targetHit), expected);
+    const auto receivers = WindowOverlayRules::route(makeStack(stack, channel), channel, position, targetHit);
+    QCOMPARE(QList<int>(receivers.begin(), receivers.end()), expected);
 }
 
 void TestWindowOverlayRoute::testState_data()

@@ -17,6 +17,7 @@ namespace KWin
 class ClientConnection;
 class Display;
 class PointerInterface;
+class SurfaceInterface;
 
 class RelativePointerManagerV1InterfacePrivate : public QtWaylandServer::zwp_relative_pointer_manager_v1
 {
@@ -35,6 +36,7 @@ public:
 
     static RelativePointerV1Interface *get(PointerInterface *pointer);
     void sendRelativeMotion(const QPointF &delta, const QPointF &deltaNonAccelerated, std::chrono::microseconds time);
+    void sendRelativeMotion(SurfaceInterface *surface, const QPointF &delta, const QPointF &deltaNonAccelerated, std::chrono::microseconds time);
 
 protected:
     void zwp_relative_pointer_v1_destroy(Resource *resource) override;

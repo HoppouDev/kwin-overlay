@@ -130,6 +130,9 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(LogicalOutput 
     sceneView.addWindowFilter([pidToHide](Window *window) {
         return shouldFilterWindowFromCapture(window, pidToHide);
     });
+    sceneView.addItemFilter([](Item *item) {
+        return item->isExcludedFromCapture();
+    });
     const Rect fullDamage = Rect(QPoint(), buffer->size());
     sceneView.setViewport(screen->geometryF());
     sceneView.setScale(scale);
@@ -193,6 +196,9 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(const Rect &ar
     }
     sceneView.addWindowFilter([pidToHide](Window *window) {
         return shouldFilterWindowFromCapture(window, pidToHide);
+    });
+    sceneView.addItemFilter([](Item *item) {
+        return item->isExcludedFromCapture();
     });
     const Rect fullDamage = Rect(QPoint(), buffer->size());
     sceneView.setViewport(area);
@@ -266,7 +272,8 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(Window *window
         const bool deco = flags & ScreenShotFlag::ScreenShotIncludeDecoration;
         const bool shadow = deco && (flags & ScreenShotFlag::ScreenShotIncludeShadow);
         return (!deco && item == w->decorationItem())
-            || (!shadow && item == w->shadowItem());
+            || (!shadow && item == w->shadowItem())
+            || item->isExcludedFromCapture();
     }, {});
     if (!windowRender) {
         return std::nullopt;

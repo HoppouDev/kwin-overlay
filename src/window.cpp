@@ -36,6 +36,7 @@
 #include "wayland/output.h"
 #include "wayland/plasmawindowmanagement.h"
 #include "wayland/surface.h"
+#include "wayland/windowoverlay_v1.h"
 #include "wayland_server.h"
 #include "workspace.h"
 
@@ -344,8 +345,19 @@ QMatrix4x4 Window::inputTransformation() const
     return m;
 }
 
+bool Window::hitsOverlay(const QPointF &point) const
+{
+    if (!m_surface || m_surface->overlays().isEmpty()) {
+        return false;
+    }
+    return WindowOverlayV1::containing(m_surface->inputSurfaceAt(mapToLocal(point)));
+}
+
 bool Window::hitTest(const QPointF &point) const
 {
+    if (hitsOverlay(point)) {
+        return true;
+    }
     if (isDecorated()) {
         if (m_decoration.inputRegion.contains(mapToFrame(point))) {
             return true;

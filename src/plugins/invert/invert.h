@@ -33,6 +33,10 @@ public:
     int requestedEffectChainPosition() const override;
 
     static bool supported();
+    /**
+     * What the shader does, in a form a scanout plane can reproduce.
+     */
+    static PlaneTransform planeTransform();
 
 public Q_SLOTS:
     void toggleScreenInversion();

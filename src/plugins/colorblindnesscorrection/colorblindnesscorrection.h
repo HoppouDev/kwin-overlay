@@ -9,7 +9,10 @@
 #include <unordered_set>
 
 #include "effect/offscreeneffect.h"
+
 #include "opengl/glshadermanager.h"
+#include <QGenericMatrix>
+#include <QMatrix4x4>
 
 namespace KWin
 {
@@ -44,6 +47,16 @@ public:
                     WindowPaintData &data) override;
 
     static bool supported();
+
+    /**
+     * What the shader for @p mode does, in a form a scanout plane can reproduce.
+     */
+    static PlaneTransform planeTransform(Mode mode, float intensity);
+    /**
+     * The correction the shader applies for @p mode, in linear light of the target.
+     */
+    static QMatrix4x4 correctionMatrix(Mode mode, float intensity);
+    static QMatrix3x3 defectMatrix(Mode mode);
 
 public Q_SLOTS:
     void slotWindowDeleted(KWin::EffectWindow *w);

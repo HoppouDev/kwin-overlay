@@ -9,9 +9,12 @@
 
 #include "pointer.h"
 
+#include <QHash>
 #include <QList>
 #include <QPointF>
 #include <QPointer>
+
+#include <map>
 
 #include "qwayland-server-wayland.h"
 
@@ -62,21 +65,49 @@ public:
 
     QList<Resource *> pointersForClient(ClientConnection *client) const;
 
+    struct Receiver
+    {
+        QPointer<SurfaceInterface> surface;
+        quint32 serial = 0;
+        QMetaObject::Connection destroyConnection;
+    };
+
+    struct CachedCursor
+    {
+        std::unique_ptr<PointerSurfaceCursor> surfaceCursor;
+        QByteArray shape;
+        bool isShape = false;
+        QMetaObject::Connection clientDestroyConnection;
+    };
+
+    SurfaceInterface *primarySurface() const;
+    /**
+     * The receiver that may set the cursor: the topmost one.
+     */
+    const Receiver *cursorOwner() const;
+    bool acceptsCursorRequest(wl_client *client, quint32 serial) const;
+    CachedCursor &cachedCursor(ClientConnection *client);
+    void emitCursor(ClientConnection *client);
+    // With @p frame false the caller sends the frame, so a leave and an enter for the same
+    // client end up in one frame.
+    void removeReceiver(SurfaceInterface *surface, quint32 serial, bool frame = true);
+
     PointerInterface *q;
     SeatInterface *seat;
-    SurfaceInterface *focusedSurface = nullptr;
-    quint32 focusedSerial = 0;
-    QMetaObject::Connection destroyConnection;
-    std::unique_ptr<PointerSurfaceCursor> cursor;
+    // Ordered from the top to the bottom; the last one is the primary receiver.
+    QList<Receiver> receivers;
+    std::map<ClientConnection *, CachedCursor> cursors;
     std::unique_ptr<RelativePointerV1Interface> relativePointersV1;
     std::unique_ptr<PointerSwipeGestureV1Interface> swipeGesturesV1;
     std::unique_ptr<PointerPinchGestureV1Interface> pinchGesturesV1;
     std::unique_ptr<PointerHoldGestureV1Interface> holdGesturesV1;
-    QPointF lastPosition;
+    // The last pointer position in each receiver's local coordinates.
+    QHash<SurfaceInterface *, QPointF> lastPositions;
     AxisAccumulator axisAccumulator;
 
-    void sendLeave(quint32 serial);
-    void sendEnter(const QPointF &parentSurfacePosition, quint32 serial);
+    void sendLeave(SurfaceInterface *surface, quint32 serial);
+    void sendEnter(SurfaceInterface *surface, const QPointF &position, quint32 serial);
+    void sendFrame(ClientConnection *client);
     void sendFrame();
 
 protected:

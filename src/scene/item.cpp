@@ -14,15 +14,53 @@
 namespace KWin
 {
 
+bool PlaneTransform::changesGeometry() const
+{
+    return scale != QPointF(1, 1) || !translation.isNull();
+}
+
+bool PlaneTransform::combine(const PlaneTransform &other)
+{
+    if ((exclusiveColor && !other.color.isEmpty()) || (other.exclusiveColor && !color.isEmpty())) {
+        return false;
+    }
+    if (other.changesGeometry()) {
+        if (changesGeometry()) {
+            return false;
+        }
+        scale = other.scale;
+        translation = other.translation;
+    }
+    if (other.clip) {
+        clip = clip ? (*clip & *other.clip) : *other.clip;
+    }
+    opacity *= other.opacity;
+    color.append(other.color);
+    requiresOpaqueContent |= other.requiresOpaqueContent;
+    exclusiveColor |= other.exclusiveColor;
+    requiresFullOpacity |= other.requiresFullOpacity;
+    return true;
+}
+
+RectF PlaneTransform::mapToParent(const RectF &rect, const QPointF &itemPosition) const
+{
+    return RectF(itemPosition + translation + QPointF(rect.x() * scale.x(), rect.y() * scale.y()),
+                 QSizeF(rect.width() * scale.x(), rect.height() * scale.y()));
+}
+
 ItemEffect::ItemEffect(Item *item)
     : m_item(item)
 {
-    item->addEffect();
+    item->m_itemEffects.append(this);
 }
 
 ItemEffect::ItemEffect(ItemEffect &&move)
     : m_item(std::exchange(move.m_item, nullptr))
+    , m_planeTransform(std::exchange(move.m_planeTransform, std::nullopt))
 {
+    if (m_item) {
+        m_item->m_itemEffects.replace(m_item->m_itemEffects.indexOf(&move), this);
+    }
 }
 
 ItemEffect::ItemEffect()
@@ -32,14 +70,32 @@ ItemEffect::ItemEffect()
 ItemEffect::~ItemEffect()
 {
     if (m_item) {
-        m_item->removeEffect();
+        m_item->m_itemEffects.removeOne(this);
     }
 }
 
 ItemEffect &ItemEffect::operator=(ItemEffect &&move)
 {
+    // The registrations follow the objects, so swap them in the items' lists too.
+    if (m_item) {
+        m_item->m_itemEffects.replace(m_item->m_itemEffects.indexOf(this), &move);
+    }
+    if (move.m_item) {
+        move.m_item->m_itemEffects.replace(move.m_item->m_itemEffects.indexOf(&move), this);
+    }
     std::swap(m_item, move.m_item);
+    std::swap(m_planeTransform, move.m_planeTransform);
     return *this;
+}
+
+void ItemEffect::setPlaneTransform(const std::optional<PlaneTransform> &transform)
+{
+    m_planeTransform = transform;
+}
+
+const std::optional<PlaneTransform> &ItemEffect::planeTransform() const
+{
+    return m_planeTransform;
 }
 
 Item::Item(Item *parent)
@@ -704,7 +760,21 @@ void Item::setPresentationHint(PresentationModeHint hint)
 
 bool Item::hasEffects() const
 {
-    return m_effectCount != 0;
+    return m_effectCount != 0 || !m_itemEffects.isEmpty();
+}
+
+std::optional<PlaneTransform> Item::combinedPlaneTransform() const
+{
+    if (m_effectCount != 0) {
+        return std::nullopt;
+    }
+    PlaneTransform combined;
+    for (const ItemEffect *effect : m_itemEffects) {
+        if (!effect->planeTransform() || !combined.combine(*effect->planeTransform())) {
+            return std::nullopt;
+        }
+    }
+    return combined;
 }
 
 void Item::addEffect()
@@ -716,6 +786,62 @@ void Item::removeEffect()
 {
     Q_ASSERT(m_effectCount > 0);
     m_effectCount--;
+}
+
+std::optional<Item::ScanoutMapping> Item::mapToSceneForScanout(const RectF &rect, bool separateRigidItems) const
+{
+    ScanoutMapping mapping{
+        .sceneRect = rect,
+    };
+    bool effectsApply = true;
+    for (const Item *item = this; item; item = item->parentItem()) {
+        if (effectsApply) {
+            mapping.transform.opacity *= item->opacity();
+        }
+        RectF mapped = item->transform().mapRect(mapping.sceneRect);
+        if (effectsApply && item->hasEffects()) {
+            const std::optional<PlaneTransform> transform = item->combinedPlaneTransform();
+            if (!transform) {
+                return std::nullopt;
+            }
+            // Fails when a second effect along the way changes the geometry too.
+            if (!mapping.transform.combine(*transform)) {
+                return std::nullopt;
+            }
+            mapped = transform->mapToParent(mapped, item->position());
+        } else {
+            mapped.translate(item->position());
+        }
+        mapping.sceneRect = mapped;
+        if (separateRigidItems && item->ignoresParentEffects()) {
+            // Painted on its own after its parent: the parent's effects and opacity don't apply.
+            effectsApply = false;
+        }
+    }
+    if (mapping.transform.requiresFullOpacity && mapping.transform.opacity != 1) {
+        return std::nullopt;
+    }
+    return mapping;
+}
+
+bool Item::isExcludedFromCapture() const
+{
+    return m_excludedFromCapture;
+}
+
+void Item::setExcludedFromCapture(bool excluded)
+{
+    m_excludedFromCapture = excluded;
+}
+
+bool Item::ignoresParentEffects() const
+{
+    return m_ignoresParentEffects;
+}
+
+void Item::setIgnoresParentEffects(bool ignores)
+{
+    m_ignoresParentEffects = ignores;
 }
 
 void Item::collectItems(QList<QPointer<Item>> &list, LogicalOutput *filter, SceneView *viewFilter)

@@ -124,7 +124,10 @@ std::optional<ScreenCastSource::RenderResult> WindowScreenCastSource::render(Gra
 
     renderer->renderBackground(renderInfo->renderTarget, viewport, Region::infinite());
     for (const auto &window : m_windows) {
-        if (!renderer->renderItem(renderInfo->renderTarget, viewport, window->windowItem(), Scene::PAINT_WINDOW_TRANSFORMED, Region::infinite(), WindowPaintData{}, {}, {})) {
+        const auto excludedFromCapture = [](Item *item) {
+            return item->isExcludedFromCapture();
+        };
+        if (!renderer->renderItem(renderInfo->renderTarget, viewport, window->windowItem(), Scene::PAINT_WINDOW_TRANSFORMED, Region::infinite(), WindowPaintData{}, excludedFromCapture, {})) {
             return std::nullopt;
         }
     }

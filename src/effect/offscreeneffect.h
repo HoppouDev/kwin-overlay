@@ -13,6 +13,7 @@ namespace KWin
 {
 
 class GLShader;
+struct PlaneTransform;
 class OffscreenEffectPrivate;
 class CrossFadeEffectPrivate;
 class ShaderEffectPrivate;
@@ -64,6 +65,12 @@ protected:
      * Can only be called once the window is redirected.
      **/
     void setShader(EffectWindow *window, GLShader *shader);
+
+    /**
+     * Publishes what the effect does to @p window in a form a scanout plane can reproduce, see
+     * ItemEffect::setPlaneTransform(). Can only be called once the window is redirected.
+     */
+    void setPlaneTransform(EffectWindow *window, const std::optional<PlaneTransform> &transform);
 
     /**
      * Set what mode to use to snap the vertices of this effect.

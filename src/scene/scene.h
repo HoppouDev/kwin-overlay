@@ -147,6 +147,10 @@ public:
     void addWindowFilter(std::function<bool(Window *)> filter);
     bool shouldHideWindow(Window *window) const;
     /**
+     * Items for which @p filter returns true, and their children, are not rendered in this view.
+     */
+    void addItemFilter(std::function<bool(Item *)> filter);
+    /**
      * @returns whether or not the Item and all its children should be hidden from this view
      *          and all overlays or underlays related to it.
      */
@@ -161,6 +165,7 @@ protected:
     QList<RenderView *> m_exclusiveViews;
     QList<RenderView *> m_underlayViews;
     QList<std::function<bool(Window *)>> m_windowFilters;
+    QList<std::function<bool(Item *)>> m_itemFilters;
     std::chrono::nanoseconds m_nextPresentationTimestamp;
     uint32_t m_refreshRate = 60'000;
     QPointer<Item> m_repaintDriver;

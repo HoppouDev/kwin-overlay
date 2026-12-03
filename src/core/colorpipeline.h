@@ -12,6 +12,8 @@
 #include "colortransformation.h"
 #include "kwin_export.h"
 
+#include <functional>
+
 namespace KWin
 {
 
@@ -144,7 +146,11 @@ public:
         FixedPoint,
         FloatingPoint,
     };
-    static ColorPipeline create(const std::shared_ptr<ColorDescription> &from, const std::shared_ptr<ColorDescription> &to, RenderingIntent intent, InputType inputType);
+    /**
+     * @p linearStage can add operations in linear light of @p to's colorimetry, before tone mapping.
+     */
+    static ColorPipeline create(const std::shared_ptr<ColorDescription> &from, const std::shared_ptr<ColorDescription> &to, RenderingIntent intent, InputType inputType,
+                                const std::function<void(ColorPipeline &)> &linearStage = {});
 
     ColorPipeline merged(const ColorPipeline &onTop) const;
 
@@ -159,6 +165,10 @@ public:
     void addTransferFunction(TransferFunction tf, ColorspaceType outputType);
     void addInverseTransferFunction(TransferFunction tf, ColorspaceType outputType);
     void addMatrix(const QMatrix4x4 &mat, const ValueRange &output, ColorspaceType outputType);
+    /**
+     * Adds a matrix whose output range is computed from the current output range.
+     */
+    void addMatrix(const QMatrix4x4 &mat, ColorspaceType outputType);
     void addTonemapper(const Colorimetry &containerColorimetry, double referenceLuminance, double maxInputLuminance, double maxOutputLuminance);
     void add(const ColorOp &op);
     void add(const ColorPipeline &pipeline);

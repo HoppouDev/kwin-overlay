@@ -102,6 +102,11 @@ public:
     static bool supported();
 
 private:
+    /**
+     * Applies @p animation to @p data, as painting does, and returns the clip in scene coordinates.
+     */
+    static std::optional<RectF> applyAnimation(NotificationAnimation *animation, WindowPaintData &data);
+
     void onWindowAdded(EffectWindow *window);
     void onWindowClosed(EffectWindow *window);
     void onWindowFrameGeometryChanged(EffectWindow *window, const RectF &oldGeometry);

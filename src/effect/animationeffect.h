@@ -506,6 +506,13 @@ protected:
 private:
     quint64 p_animate(EffectWindow *w, Attribute a, uint meta, std::chrono::milliseconds duration, FPx2 to, const QEasingCurve &curve, int delay, FPx2 from, bool keepAtTarget, bool fullScreenEffect, bool keepAlive, GLShader *shader);
     Rect clipRect(const Rect &windowRect, const AniData &) const;
+    /**
+     * Applies the running animations of @p w to @p data and @p clip, as painting does. With
+     * @p forPlane, it has no side effects and returns false as soon as an animation can't be
+     * reproduced by a scanout plane.
+     */
+    bool applyAnimations(EffectWindow *w, std::vector<AniData> &list, WindowPaintData &data, std::optional<Rect> &clip, bool forPlane);
+    void updatePlaneTransforms(EffectWindow *w, std::vector<AniData> &list);
     float interpolated(const AniData &, int i = 0) const;
     float progress(const AniData &) const;
     void updateLayerRepaints();

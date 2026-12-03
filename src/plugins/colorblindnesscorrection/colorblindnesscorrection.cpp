@@ -6,8 +6,10 @@
 
 #include "colorblindnesscorrection.h"
 
+#include "core/colorpipeline.h"
 #include "effect/effecthandler.h"
 #include "opengl/glshader.h"
+#include "scene/item.h"
 
 #include "colorblindnesscorrectionconfig.h"
 
@@ -41,14 +43,10 @@ bool ColorBlindnessCorrectionEffect::supported()
     return effects->isOpenGLCompositing();
 }
 
-void ColorBlindnessCorrectionEffect::loadData()
+QMatrix3x3 ColorBlindnessCorrectionEffect::defectMatrix(Mode mode)
 {
-    ensureResources();
-
     QMatrix3x3 defectMatrix;
-    QString fragPath = QStringLiteral(":/effects/colorblindnesscorrection/shaders/colorblindnesscorrection.frag");
-
-    switch (m_mode) {
+    switch (mode) {
     case Deuteranopia:
         defectMatrix(0, 0) = 1.0;
         defectMatrix(1, 0) = 0.494207;
@@ -72,7 +70,6 @@ void ColorBlindnessCorrectionEffect::loadData()
         defectMatrix(2, 2) = 0.0;
         break;
     case Monochrome:
-        fragPath = QStringLiteral(":/effects/colorblindnesscorrection/shaders/monochrome.frag");
         break;
     case Protanopia: // Most common, use it as fallback
     default:
@@ -87,6 +84,77 @@ void ColorBlindnessCorrectionEffect::loadData()
         defectMatrix(2, 2) = 1.0;
         break;
     }
+
+    return defectMatrix;
+}
+
+// GLSL mat3 constructors take columns.
+static QMatrix3x3 fromGlslMat3(const std::array<float, 9> &values)
+{
+    QMatrix3x3 matrix;
+    for (int column = 0; column < 3; ++column) {
+        for (int row = 0; row < 3; ++row) {
+            matrix(row, column) = values[column * 3 + row];
+        }
+    }
+    return matrix;
+}
+
+QMatrix4x4 ColorBlindnessCorrectionEffect::correctionMatrix(Mode mode, float intensity)
+{
+    // colorblindnesscorrection.frag:
+    //   diff = (rgb - errorMat * defectMatrix * srgbToLMS * rgb) * intensity
+    //   rgb += (0, 0.7 * diff.r + diff.g, 0.7 * diff.r + diff.b)
+    const QMatrix3x3 srgbToLMS = fromGlslMat3({17.8824, 3.45565, 0.0299566, 43.5161, 27.1554, 0.184309, 4.11935, 3.86714, 1.46709});
+    const QMatrix3x3 errorMat = fromGlslMat3({0.0809444479, -0.0102485335, -0.000365296938, -0.130504409, 0.0540193266, -0.00412161469, 0.116721066, -0.113614708, 0.693511405});
+    QMatrix3x3 correction;
+    correction.fill(0);
+    correction(1, 0) = 0.7;
+    correction(1, 1) = 1;
+    correction(2, 0) = 0.7;
+    correction(2, 2) = 1;
+
+    const QMatrix3x3 identity;
+    const QMatrix3x3 diff = (identity - errorMat * defectMatrix(mode) * srgbToLMS) * intensity;
+    const QMatrix3x3 total = identity + correction * diff;
+
+    QMatrix4x4 matrix;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            matrix(row, column) = total(row, column);
+        }
+    }
+    return matrix;
+}
+
+PlaneTransform ColorBlindnessCorrectionEffect::planeTransform(Mode mode, float intensity)
+{
+    PlaneTransform transform;
+    // The shaders apply their own saturation, so other color changes can't be combined.
+    transform.exclusiveColor = true;
+    // The offscreen texture may still hold the window's content under the plane, which is
+    // only invisible if the plane covers it completely.
+    transform.requiresOpaqueContent = true;
+    transform.requiresFullOpacity = true;
+    if (mode == Monochrome) {
+        transform.color.append([intensity](ColorPipeline &pipeline, const ColorDescription &target) {
+            pipeline.addMatrix(brightnessSaturationMatrix(1, 1 - intensity, target), ColorspaceType::LinearRGB);
+        });
+    } else {
+        transform.color.append([matrix = correctionMatrix(mode, intensity)](ColorPipeline &pipeline, const ColorDescription &) {
+            pipeline.addMatrix(matrix, ColorspaceType::LinearRGB);
+        });
+    }
+    return transform;
+}
+
+void ColorBlindnessCorrectionEffect::loadData()
+{
+    ensureResources();
+
+    const QMatrix3x3 defectMatrix = ColorBlindnessCorrectionEffect::defectMatrix(m_mode);
+    const QString fragPath = m_mode == Monochrome ? QStringLiteral(":/effects/colorblindnesscorrection/shaders/monochrome.frag")
+                                                  : QStringLiteral(":/effects/colorblindnesscorrection/shaders/colorblindnesscorrection.frag");
 
     m_shader = ShaderManager::instance()->generateShaderFromFile(ShaderTrait::MapTexture, QString(), fragPath);
 
@@ -135,6 +203,7 @@ void ColorBlindnessCorrectionEffect::correctColor(KWin::EffectWindow *w)
 
     redirect(w);
     setShader(w, m_shader.get());
+    setPlaneTransform(w, planeTransform(m_mode, m_intensity));
     m_windows.insert(w);
 }
 

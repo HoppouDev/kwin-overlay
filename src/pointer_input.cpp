@@ -30,6 +30,7 @@
 #include "wayland/pointerwarp_v1.h"
 #include "wayland/seat.h"
 #include "wayland/surface.h"
+#include "wayland/windowoverlay_v1.h"
 #include "wayland_server.h"
 #include "window.h"
 #include "workspace.h"
@@ -150,7 +151,9 @@ void PointerInputRedirection::init()
     updateAfterScreenChange();
 
     connect(waylandServer()->pointerWarp(), &PointerWarpV1::warpRequested, this, [](SurfaceInterface *surface, PointerInterface *pointer, const QPointF &point, uint32_t serial) {
-        if (serial != waylandServer()->seat()->pointer()->focusedSerial()) {
+        // Only the client that owns the cursor (the topmost pointer receiver) may warp it.
+        const SurfaceInterface *owner = pointer->cursorSurface();
+        if (!owner || owner->client() != surface->client() || serial != pointer->cursorSerial()) {
             return;
         }
         if (!surface->boundingRect().contains(point)) {
@@ -708,11 +711,13 @@ void PointerInputRedirection::updatePointerConstraints()
     if (!supportsWarping()) {
         return;
     }
+    // An overlay that takes all pointer input of the window suspends its lock or confinement.
     const bool canConstrain = m_enableConstraints
         && focus()
         && focus()->surface()
         && focus() == workspace()->activeWindow()
-        && focus()->surface() == waylandServer()->seat()->focusedPointerSurface();
+        && focus()->surface() == waylandServer()->seat()->focusedPointerSurface()
+        && !WindowOverlayV1::takesAllPointerInput(focus()->surface()->overlays());
     if (!canConstrain || focus()->surface() != m_constrainedSurface) {
         disconnectConfinedPointerRegionConnection();
         m_confined = false;
@@ -764,6 +769,9 @@ void PointerInputRedirection::updatePointerConstraints()
 QPointF PointerInputRedirection::applyPointerConfinement(const QPointF &pos) const
 {
     if (!m_confined || !focus() || !focus()->surface() || !focus()->surface()->confinedPointerRegion()) {
+        return pos;
+    }
+    if (WindowOverlayV1::takesAllPointerInput(focus()->surface()->overlays())) {
         return pos;
     }
     const auto s = focus()->surface();

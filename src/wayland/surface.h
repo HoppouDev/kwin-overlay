@@ -28,6 +28,8 @@ class ShadowInterface;
 class SlideInterface;
 class SubSurfaceInterface;
 class SurfaceInterfacePrivate;
+class WindowOverlayV1;
+enum class WindowOverlayChannel : uint32_t;
 class Transaction;
 class SyncReleasePoint;
 class RawSurfaceAttachedState;
@@ -234,6 +236,22 @@ public:
     SurfaceInterface *inputSurfaceAt(const QPointF &position);
 
     std::pair<SurfaceInterface *, QPointF> mapToInputSurface(const QPointF &position);
+
+    /**
+     * Returns the surfaces that receive input on @p channel at @p position, ordered from the top
+     * to the bottom, with the position mapped into each surface. Without window overlays this is
+     * at most the surface returned by inputSurfaceAt(). The last entry is the primary receiver.
+     */
+    QList<std::pair<SurfaceInterface *, QPointF>> inputReceiversAt(const QPointF &position, WindowOverlayChannel channel);
+    /**
+     * Returns the surfaces that receive keyboard input while this surface has keyboard focus,
+     * ordered from the top to the bottom. Without window overlays this is just this surface.
+     */
+    QList<SurfaceInterface *> keyboardReceivers();
+    /**
+     * Returns the window overlays attached to this surface, ordered from the bottom to the top.
+     */
+    QList<WindowOverlayV1 *> overlays() const;
 
     /**
      * Sets the @p outputs this SurfaceInterface overlaps with, may be empty.

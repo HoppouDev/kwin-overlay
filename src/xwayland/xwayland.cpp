@@ -250,6 +250,10 @@ public:
                 return false;
             }
         }
+        // An overlay blocks the keyboard of an XWayland window, so don't leak the keys through eavesdropping.
+        if (const SurfaceInterface *target = waylandServer()->seat()->focusedKeyboardSurface(); target && target->client() == xwaylandClient) {
+            return false;
+        }
 
         if (event->state == KeyboardKeyState::Pressed) {
             if (m_pressedKeys.contains(event->nativeScanCode)) {

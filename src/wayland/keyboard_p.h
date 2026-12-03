@@ -37,11 +37,22 @@ public:
         return keyboard->d.get();
     }
 
+    struct Receiver
+    {
+        QPointer<SurfaceInterface> surface;
+        QMetaObject::Connection destroyConnection;
+    };
+
+    SurfaceInterface *primarySurface() const;
+    bool isReceiver(SurfaceInterface *surface) const;
+    void removeReceiver(SurfaceInterface *surface, quint32 serial);
+
     SeatInterface *seat;
-    SurfaceInterface *focusedSurface = nullptr;
+    // Ordered from the top to the bottom; the last one is the primary receiver.
+    QList<Receiver> receivers;
     QList<quint32> pressedKeys;
-    QMetaObject::Connection destroyConnection;
-    QPointer<SurfaceInterface> modifierFocusSurface;
+    // The pointer receivers, which also get modifiers so that Ctrl+click works.
+    QList<QPointer<SurfaceInterface>> modifierFocusSurfaces;
     QByteArray keymap;
     RamFile sharedKeymapFile;
 

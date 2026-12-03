@@ -282,7 +282,8 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
     }
 
     if (plane->alpha.isValid()) {
-        commit->addProperty(plane->alpha, plane->alpha.maxValue());
+        // The plane uses pre-multiplied blending, so this matches compositing with that opacity.
+        commit->addProperty(plane->alpha, std::round(layer->opacity() * plane->alpha.maxValue()));
     }
     if (plane->pixelBlendMode.isValid() && plane->pixelBlendMode.hasEnum(DrmPlane::PixelBlendMode::PreMultiplied)) {
         commit->addEnum(plane->pixelBlendMode, DrmPlane::PixelBlendMode::PreMultiplied);

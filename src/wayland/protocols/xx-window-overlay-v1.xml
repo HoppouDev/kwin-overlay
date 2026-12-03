@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="xx_window_overlay_v1">
+  <copyright>
+    Copyright © 2026 HoppouDev
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="xx_window_overlay_manager_v1" version="1">
+    <description summary="attach surfaces on top of another client's window">
+      This global lets a privileged client attach one or more wl_surfaces on
+      top of a window that belongs to another client. The compositor draws
+      the overlays as part of that window, so they move, transform and
+      animate with it.
+
+      Typical users are HUDs, frame-rate counters and in-game menus.
+
+      Security: a client that can bind this global and sets a keyboard
+      propagation of "pass" receives every key sent to the target window
+      while it is active. Compositors must only expose this global to
+      trusted clients.
+
+      Warning! The protocol described in this file is currently in the testing
+      phase. Backward compatible changes may be added together with the
+      corresponding interface version bump. Backward incompatible changes can
+      only be done by creating a new major version of the extension.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0" summary="given wl_surface has another role"/>
+      <entry name="already_constructed" value="1" summary="wl_surface already has an overlay object"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroy this object. Overlays created through it are unaffected.
+      </description>
+    </request>
+
+    <request name="get_overlay">
+      <description summary="make a surface an overlay of a window">
+        Give the wl_surface the window overlay role and attach it to the
+        window identified by window_uuid. The uuid is the one exposed by
+        org_kde_plasma_window, with or without braces.
+
+        If the window is unknown or cannot be a target, the compositor sends
+        closed right away. A window cannot be a target if it belongs to the
+        same client as the overlay, if it is a popup, an input method window
+        or a lock screen window.
+
+        If the wl_surface already has another role, the role error is raised.
+        If it already has an overlay object, already_constructed is raised.
+      </description>
+      <arg name="id" type="new_id" interface="xx_window_overlay_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="window_uuid" type="string"/>
+    </request>
+  </interface>
+
+  <interface name="xx_window_overlay_v1" version="1">
+    <description summary="a surface drawn on top of another window">
+      An overlay surface is drawn above the target window's content,
+      subsurfaces and decoration, and below the window's popups.
+
+      Overlays of the same window form a stack ordered by layer; ties are
+      broken by creation order. The window is at the bottom of the stack.
+
+      Coordinates are logical and relative to the top-left corner of the
+      target's client area, without decoration or client-side shadow. The
+      overlay may extend outside the client area.
+
+      All set_ requests are double-buffered and applied on the next
+      wl_surface.commit. Overlay commits do not depend on commits of the
+      target window.
+
+      Input is routed separately per channel. For each event the stack is
+      walked from the top. Each overlay whose area matches receives the
+      event, and the walk stops at the first receiver whose propagation is
+      block. If the walk does not stop, the window receives the event too.
+      Pointer and touch input never extends beyond the target window and its
+      overlays. A client receives an event on at most one of its overlays of
+      the same window: the topmost one that matches.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_input" value="0" summary="invalid set_input arguments"/>
+      <entry name="invalid_value" value="1" summary="an unknown enum value was given"/>
+    </enum>
+
+    <enum name="channel">
+      <entry name="pointer" value="0"/>
+      <entry name="keyboard" value="1"/>
+      <entry name="touch" value="2"/>
+    </enum>
+
+    <enum name="area">
+      <entry name="none" value="0" summary="no input on this channel"/>
+      <entry name="region" value="1" summary="input inside the wl_surface input region; invalid for the keyboard"/>
+      <entry name="all" value="2" summary="input anywhere over the target window, or all keys while the target is active"/>
+    </enum>
+
+    <enum name="propagation">
+      <entry name="block" value="0" summary="layers below do not get the input"/>
+      <entry name="pass" value="1" summary="layers below also get the input"/>
+    </enum>
+
+    <enum name="state">
+      <entry name="inactive" value="0" summary="the overlay receives no input on this channel"/>
+      <entry name="exclusive" value="1" summary="the overlay is the only receiver of its input"/>
+      <entry name="shared" value="2" summary="other layers may receive the same input"/>
+    </enum>
+
+    <enum name="capture">
+      <entry name="visible" value="0" summary="the overlay appears in screencasts and screenshots"/>
+      <entry name="hidden" value="1" summary="the overlay is only shown on screen"/>
+    </enum>
+
+    <enum name="effect_mode">
+      <entry name="follow" value="0" summary="the overlay is transformed with the window"/>
+      <entry name="rigid" value="1" summary="the window's deforming effects do not apply to the overlay"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="remove the overlay">
+        The surface is unmapped from the window and loses the overlay role.
+      </description>
+    </request>
+
+    <request name="set_position">
+      <description summary="set the position">
+        Set the position of the surface relative to the target's client area.
+        The default is 0, 0.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
+
+    <request name="set_layer">
+      <description summary="set the stacking layer">
+        Overlays with a higher layer are stacked above overlays with a lower
+        layer. The default is 0.
+      </description>
+      <arg name="layer" type="int"/>
+    </request>
+
+    <request name="set_input">
+      <description summary="set the input behaviour of one channel">
+        The default is area region and propagation block for pointer and
+        touch, and area none for the keyboard. Area region on the keyboard
+        channel raises invalid_input.
+      </description>
+      <arg name="channel" type="uint" enum="channel"/>
+      <arg name="area" type="uint" enum="area"/>
+      <arg name="propagation" type="uint" enum="propagation"/>
+    </request>
+
+    <request name="set_capture">
+      <description summary="choose whether the overlay appears in captures">
+        The default is visible.
+      </description>
+      <arg name="mode" type="uint" enum="capture"/>
+    </request>
+
+    <request name="set_effect_mode">
+      <description summary="choose how window effects apply">
+        The default is follow.
+      </description>
+      <arg name="mode" type="uint" enum="effect_mode"/>
+    </request>
+
+    <event name="input_state">
+      <description summary="the input situation of one channel">
+        Sent when the overlay's situation on a channel changes, for example
+        after commits that change input or layer, or when the target is
+        activated, minimized, moved to another desktop, or when the screen is
+        locked.
+      </description>
+      <arg name="channel" type="uint" enum="channel"/>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="configure">
+      <description summary="the client area size of the target">
+        Sent when the size of the target's client area changes.
+      </description>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="closed">
+      <description summary="the overlay is gone">
+        The target was closed or cannot be a target. The object is inert
+        afterwards; the client should destroy it.
+      </description>
+    </event>
+  </interface>
+</protocol>

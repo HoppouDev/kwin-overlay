@@ -245,8 +245,24 @@ static bool checkForBlackBackground(Item *background)
     return nits.lengthSquared() <= (0.1 * 0.1);
 }
 
+static bool hasEffectedAncestor(const Item *item)
+{
+    for (; item; item = item->parentItem()) {
+        if (item->hasEffects()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static Rect mapToDevice(SceneView *view, Item *item, const RectF &itemLocal)
 {
+    // Below an effect that a plane can reproduce, map like the plane will be placed.
+    if (const auto mapping = hasEffectedAncestor(item) ? item->mapToSceneForScanout(itemLocal, !effects->hasActiveFullScreenEffect()) : std::nullopt;
+        mapping && (mapping->transform.changesGeometry() || mapping->transform.clip)) {
+        const RectF sceneRect = mapping->transform.clip ? (mapping->sceneRect & *mapping->transform.clip) : mapping->sceneRect;
+        return sceneRect.translated(-view->viewport().topLeft()).scaled(view->scale()).rounded();
+    }
     const RectF localLogical = item->mapToView(itemLocal, view).translated(-view->viewport().topLeft());
     return localLogical.scaled(view->scale()).rounded();
 }
@@ -264,6 +280,11 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
 {
     if (!item || !item->buffer() || !item->buffer()->dmabufAttributes()) {
         return false;
+    }
+    // e.g. a window overlay that updates once a second; compositing it would also force the
+    // window below it off direct scanout
+    if (item->isScanoutPreferred()) {
+        return true;
     }
     const bool updatesQuickly = item->frameTimeEstimation().transform([](const auto t) {
         return t < std::chrono::nanoseconds(1'000'000'000) / 20;
@@ -296,17 +317,32 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         || !view->viewport().intersects(item->mapToView(item->boundingRect(), view))) {
         return std::nullopt;
     }
-    if (item->hasEffects()) {
+    // An effect that a plane can reproduce doesn't stop the search; mapToDevice() and
+    // Compositor::prepareDirectScanout() apply it.
+    if (item->hasEffects() && !item->mapToSceneForScanout(item->rect(), !effects->hasActiveFullScreenEffect())) {
+        // Children that ignore the item's effects are drawn untransformed above it, so they
+        // can still be candidates, unless a screen-wide effect moves them with the window.
+        if (!effects->hasActiveFullScreenEffect()) {
+            const QList<Item *> children = item->sortedChildItems();
+            for (auto it = children.rbegin(); it != children.rend() && (*it)->z() >= 0; ++it) {
+                if (!(*it)->ignoresParentEffects()) {
+                    continue;
+                }
+                if (auto ret = findOverlayCandidates(view, *it, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, opacity * item->opacity(), needsCompositedScene)) {
+                    return ret;
+                }
+            }
+        }
         // can't put this item, any children on items below this one
         // on an overlay/underlay, as we don't know what the effect does
         effected += mapToDevice(view, item, item->boundingRect());
         needsCompositedScene = true;
         return std::nullopt;
     }
+    // Translucent items are still candidates, with plane alpha; see Compositor::prepareDirectScanout
     opacity *= item->opacity();
-    if (opacity < 1.0) {
-        // TODO make the compositor handle this
-        return std::nullopt;
+    if (const auto transform = item->hasEffects() ? item->combinedPlaneTransform() : std::nullopt) {
+        opacity *= transform->opacity;
     }
     maybePushCorners(item, corners);
     auto cleanupCorners = qScopeGuard([&corners]() {
@@ -335,11 +371,15 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         // - use dmabufs
         // - regularly get updates
         // - not be covered by any effects
-        // - not have any surface-wide opacity (for now)
-        const Region deviceOpaque = mapToDevice(view, item, item->opaque());
+        // A translucent item covers nothing: it can't be an underlay or hide what is below it,
+        // and it must not be scanned out over black.
+        const Region deviceOpaque = opacity < 1.0 ? Region() : mapToDevice(view, item, item->opaque());
         SurfaceItem *surfaceItem = dynamic_cast<SurfaceItem *>(item);
         const bool isOpaque = deviceOpaque.contains(deviceRect);
-        if (!effected.intersects(deviceRect) && isCandidate(surfaceItem, deviceRect, isOpaque, view)) {
+        // e.g. an inversion that is only correct without alpha
+        const auto ownMapping = surfaceItem && hasEffectedAncestor(item) ? item->mapToSceneForScanout(item->rect(), !effects->hasActiveFullScreenEffect()) : std::nullopt;
+        const bool colorRepresentable = !ownMapping || !ownMapping->transform.requiresOpaqueContent || isOpaque;
+        if (!effected.intersects(deviceRect) && colorRepresentable && isCandidate(surfaceItem, deviceRect, isOpaque, view)) {
             if (occupied.intersects(deviceRect) || (!corners.isEmpty() && corners.top().radius.clips(item->rect(), corners.top().box))) {
                 if (!isOpaque) {
                     // only fully opaque items can be used as underlays
@@ -746,8 +786,16 @@ bool WorkspaceScene::paintGenericScreen(const RenderTarget &renderTarget, const 
     auto &renderer = m_renderers[painted_delegate->renderDevice()];
     renderer->renderBackground(renderTarget, viewport, Region::infinite());
 
+    // Screen-wide effects like the desktop slide move rigid items with their windows.
+    m_paintRigidItemsSeparately = !effects->hasActiveFullScreenEffect();
+    auto resetRigid = qScopeGuard([this]() {
+        m_paintRigidItemsSeparately = false;
+    });
     for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
         if (!paintWindow(renderTarget, viewport, paintData.item, paintData.mask, paintData.deviceRegion)) {
+            return false;
+        }
+        if (!paintRigidItems(renderTarget, viewport, paintData.item, Region::infinite())) {
             return false;
         }
     }
@@ -787,8 +835,16 @@ bool WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
 
     renderer->renderBackground(renderTarget, viewport, visible);
 
+    // Screen-wide effects like the desktop slide move rigid items with their windows.
+    m_paintRigidItemsSeparately = !effects->hasActiveFullScreenEffect();
+    auto resetRigid = qScopeGuard([this]() {
+        m_paintRigidItemsSeparately = false;
+    });
     for (const Phase2Data &paintData : std::as_const(m_paintContext.phase2Data)) {
         if (!paintWindow(renderTarget, viewport, paintData.item, paintData.mask, paintData.deviceRegion)) {
+            return false;
+        }
+        if (!paintRigidItems(renderTarget, viewport, paintData.item, paintData.deviceRegion)) {
             return false;
         }
     }
@@ -839,6 +895,32 @@ bool WorkspaceScene::paintWindow(const RenderTarget &renderTarget, const RenderV
     return effects->paintWindow(renderTarget, viewport, item->effectWindow(), mask, deviceRegion, data);
 }
 
+bool WorkspaceScene::paintRigidItems(const RenderTarget &renderTarget, const RenderViewport &viewport, WindowItem *item, const Region &deviceRegion)
+{
+    if (deviceRegion.isEmpty()) {
+        return true;
+    }
+    auto &renderer = m_renderers[painted_delegate->renderDevice()];
+    const QList<Item *> children = item->sortedChildItems();
+    for (Item *child : children) {
+        if (!child->ignoresParentEffects() || !child->isVisible() || !painted_delegate->shouldRenderItem(child)) {
+            continue;
+        }
+        // Identity paint data: the window's effects don't apply, only its position does.
+        WindowPaintData data;
+        data.translate(item->position().x(), item->position().y());
+        const bool ok = renderer->renderItem(renderTarget, viewport, child, PAINT_WINDOW_TRANSFORMED, deviceRegion, data, [this](Item *item) {
+            return !painted_delegate->shouldRenderItem(item);
+        }, [this](Item *item) {
+            return painted_delegate->shouldRenderHole(item);
+        });
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // the function that'll be eventually called by paintWindow() above
 bool WorkspaceScene::finalPaintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data)
 {
@@ -853,6 +935,9 @@ bool WorkspaceScene::finalDrawWindow(const RenderTarget &renderTarget, const Ren
 
     auto &renderer = m_renderers[painted_delegate ? painted_delegate->renderDevice() : Compositor::self()->primaryDevice()];
     return renderer->renderItem(renderTarget, viewport, w->windowItem(), mask, deviceRegion, data, [this](Item *item) {
+        if (m_paintRigidItemsSeparately && item->ignoresParentEffects()) {
+            return true;
+        }
         return painted_delegate && !painted_delegate->shouldRenderItem(item);
     }, [this](Item *item) {
         return painted_delegate && painted_delegate->shouldRenderHole(item);

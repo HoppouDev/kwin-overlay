@@ -597,6 +597,9 @@ std::unique_ptr<Connection> Connection::setup(int socket, AdditionalWaylandInter
         if (flags & AdditionalWaylandInterface::AlphaModifierV1 && interface == wp_alpha_modifier_v1_interface.name) {
             c->alphaModifier = std::make_unique<AlphaModifierV1>(*c->registry, name, version);
         }
+        if (flags & AdditionalWaylandInterface::WindowOverlayV1 && interface == xx_window_overlay_manager_v1_interface.name) {
+            c->windowOverlayManager = std::make_unique<WindowOverlayManagerV1>(*c->registry, name, version);
+        }
         if (flags & AdditionalWaylandInterface::TearingControlV1 && interface == wp_tearing_control_manager_v1_interface.name) {
             c->tearingControl = std::make_unique<TearingControlManagerV1>(*c->registry, name, version);
         }
@@ -759,6 +762,7 @@ Connection::~Connection()
     colorRepresentation.reset();
     viewporter.reset();
     alphaModifier.reset();
+    windowOverlayManager.reset();
     tearingControl.reset();
     kwinSeat.reset();
     commitTiming.reset();
@@ -986,6 +990,11 @@ ColorRepresentationV1 *colorRepresentation()
 AlphaModifierV1 *alphaModifier()
 {
     return s_waylandConnection->alphaModifier.get();
+}
+
+WindowOverlayManagerV1 *windowOverlayManager()
+{
+    return s_waylandConnection->windowOverlayManager.get();
 }
 
 WaylandClient::Viewporter *viewporter()
@@ -2020,6 +2029,52 @@ AlphaModifierV1::AlphaModifierV1(::wl_registry *registry, uint32_t id, int versi
 AlphaModifierV1::~AlphaModifierV1()
 {
     destroy();
+}
+
+WindowOverlayManagerV1::WindowOverlayManagerV1(::wl_registry *registry, uint32_t id, int version)
+    : QtWayland::xx_window_overlay_manager_v1(registry, id, version)
+{
+}
+
+WindowOverlayManagerV1::~WindowOverlayManagerV1()
+{
+    destroy();
+}
+
+WindowOverlayV1::WindowOverlayV1(::xx_window_overlay_v1 *object)
+    : QtWayland::xx_window_overlay_v1(object)
+{
+}
+
+WindowOverlayV1::~WindowOverlayV1()
+{
+    destroy();
+}
+
+std::optional<uint32_t> WindowOverlayV1::inputState(uint32_t channel) const
+{
+    if (auto it = inputStates.constFind(channel); it != inputStates.constEnd()) {
+        return *it;
+    }
+    return std::nullopt;
+}
+
+void WindowOverlayV1::xx_window_overlay_v1_input_state(uint32_t channel, uint32_t state)
+{
+    inputStates[channel] = state;
+    Q_EMIT inputStateChanged(channel, state);
+}
+
+void WindowOverlayV1::xx_window_overlay_v1_configure(int32_t width, int32_t height)
+{
+    configureSize = QSize(width, height);
+    Q_EMIT configured(configureSize);
+}
+
+void WindowOverlayV1::xx_window_overlay_v1_closed()
+{
+    closed = true;
+    Q_EMIT closedReceived();
 }
 
 TearingControlManagerV1::TearingControlManagerV1(::wl_registry *registry, uint32_t id, int version)

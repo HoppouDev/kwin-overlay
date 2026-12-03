@@ -88,6 +88,8 @@ protected:
     [[nodiscard]] bool finalPaintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data);
     // shared implementation, starts painting the window
     [[nodiscard]] bool paintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, WindowItem *w, int mask, const Region &deviceRegion);
+    // Paints the children of the window item that ignore its effects, untransformed.
+    [[nodiscard]] bool paintRigidItems(const RenderTarget &renderTarget, const RenderViewport &viewport, WindowItem *w, const Region &deviceRegion);
     // called after all effects had their drawWindow() called
     [[nodiscard]] bool finalDrawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data);
 
@@ -122,6 +124,9 @@ private:
     PaintContext m_paintContext;
     std::unique_ptr<Item> m_containerItem;
     std::unique_ptr<Item> m_overlayItem;
+    // While set, finalDrawWindow() leaves out items that ignore their window's effects, and
+    // they are painted right after their window instead.
+    bool m_paintRigidItemsSeparately = false;
     std::unique_ptr<DragAndDropIconItem> m_dndIcon;
     std::unique_ptr<CursorItem> m_cursorItem;
     bool m_layerDebugging = false;

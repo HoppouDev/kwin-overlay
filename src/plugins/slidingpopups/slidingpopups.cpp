@@ -13,6 +13,7 @@
 
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "scene/item.h"
 #include "scene/windowitem.h"
 #include "wayland/display.h"
 #include "wayland/slide.h"
@@ -120,6 +121,11 @@ void SlidingPopupsEffect::prePaintWindow(RenderView *view, EffectWindow *w, Wind
     animationIt->second.timeLine.advance(view);
     data.setTransformed();
 
+    // Publish for this frame, from the same values paintWindow() uses.
+    WindowPaintData planeData;
+    const RectF clip = applySlide(w, animationIt->second.timeLine, planeData);
+    animationIt->second.windowEffect.setPlaneTransform(planeTransformFromPaintData(planeData, clip));
+
     effects->prePaintWindow(view, w, data);
 }
 
@@ -130,13 +136,20 @@ bool SlidingPopupsEffect::paintWindow(const RenderTarget &renderTarget, const Re
         return effects->paintWindow(renderTarget, viewport, w, mask, deviceGeometry, data);
     }
 
+    Region effectiveRegion = deviceGeometry;
+    effectiveRegion &= viewport.mapToDeviceCoordinatesAligned(applySlide(w, animationIt->second.timeLine, data));
+
+    return effects->paintWindow(renderTarget, viewport, w, mask, effectiveRegion, data);
+}
+
+RectF SlidingPopupsEffect::applySlide(EffectWindow *w, const TimeLine &timeLine, WindowPaintData &data)
+{
     const AnimationData &animData = m_animationsData[w];
     const qreal slideLength = (animData.slideLength > 0) ? animData.slideLength : m_slideLength;
 
     const RectF geo = w->expandedGeometry();
-    const qreal t = animationIt->second.timeLine.value();
+    const qreal t = timeLine.value();
 
-    Region effectiveRegion = deviceGeometry;
     switch (animData.location) {
     case Location::Left:
         if (slideLength < geo.width()) {
@@ -164,9 +177,7 @@ bool SlidingPopupsEffect::paintWindow(const RenderTarget &renderTarget, const Re
         data.translate(0.0, interpolate(std::min(geo.height(), slideLength), 0.0, t));
     }
 
-    effectiveRegion &= viewport.mapToDeviceCoordinatesAligned(damagedLogicalArea(w, animData));
-
-    return effects->paintWindow(renderTarget, viewport, w, mask, effectiveRegion, data);
+    return damagedLogicalArea(w, animData);
 }
 
 void SlidingPopupsEffect::postPaintScreen()

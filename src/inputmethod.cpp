@@ -250,8 +250,11 @@ RectF InputMethod::cursorRectangle() const
         localCursorRect = t3->cursorRectangle();
     }
 
-    if (auto textWindow = waylandServer()->findWindow(waylandServer()->seat()->focusedTextInputSurface())) {
-        return localCursorRect.translated(textWindow->bufferGeometry().topLeft());
+    // The text input surface can be a window overlay, which maps into its target window.
+    if (SurfaceInterface *surface = waylandServer()->seat()->focusedTextInputSurface()) {
+        if (auto textWindow = waylandServer()->findWindow(surface->mainSurface())) {
+            return localCursorRect.translated(textWindow->bufferGeometry().topLeft() + surface->mapToMainSurface(QPointF()));
+        }
     }
     return {};
 }

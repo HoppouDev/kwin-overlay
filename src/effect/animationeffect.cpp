@@ -14,6 +14,7 @@
 #include "effect/effecthandler.h"
 #include "opengl/glshader.h"
 #include "opengl/glshadermanager.h"
+#include "scene/item.h"
 #include "scene/windowitem.h"
 
 #include <QDateTime>
@@ -483,6 +484,8 @@ void AnimationEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPr
                 data.setTransformed();
             }
         }
+        // Effects run before the scanout candidates are picked, so publish for this frame now.
+        updatePlaneTransforms(w, list);
     }
     effects->prePaintWindow(view, w, data);
 }
@@ -498,15 +501,8 @@ static inline float geometryCompensation(int flags, float v)
     return 0.5 * (1.0 - v); // half compensation
 }
 
-bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data)
+bool AnimationEffect::applyAnimations(EffectWindow *w, std::vector<AniData> &list, WindowPaintData &data, std::optional<Rect> &clip, bool forPlane)
 {
-    auto it = d->m_animations.find(w);
-    if (it == d->m_animations.end()) {
-        return effects->paintWindow(renderTarget, viewport, w, mask, deviceRegion, data);
-    }
-    Region effectiveDeviceRegion = deviceRegion;
-    auto &[window, pair] = *it;
-    auto &[list, rect] = pair;
     for (auto &anim : list) {
         if (anim.startTime > clock() && !anim.waitAtSource) {
             continue;
@@ -543,9 +539,11 @@ bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const Render
             }
             break;
         }
-        case Clip:
-            effectiveDeviceRegion &= viewport.mapToDeviceCoordinatesAligned(clipRect(w->expandedGeometry().toAlignedRect(), anim));
+        case Clip: {
+            const Rect rect = clipRect(w->expandedGeometry().toAlignedRect(), anim);
+            clip = clip ? (*clip & rect) : rect;
             break;
+        }
         case Translation:
             data += QPointF(interpolated(anim, 0), interpolated(anim, 1));
             break;
@@ -583,6 +581,9 @@ bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const Render
             break;
         }
         case Rotation: {
+            if (forPlane) {
+                return false;
+            }
             data.setRotationAxis((Qt::Axis)metaData(Axis, anim.meta));
             const float prgrs = progress(anim);
             data.setRotationAngle(anim.from[0] + prgrs * (anim.to[0] - anim.from[0]));
@@ -600,12 +601,21 @@ bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const Render
             break;
         }
         case Generic:
+            if (forPlane) {
+                return false;
+            }
             genericAnimation(w, data, progress(anim), anim.meta);
             break;
         case CrossFadePrevious:
+            if (forPlane) {
+                return false;
+            }
             data.setCrossFadeProgress(progress(anim));
             break;
         case Shader:
+            if (forPlane) {
+                return false;
+            }
             if (anim.shader) {
                 ShaderBinder binder{anim.shader};
                 anim.shader->setUniform("animationProgress", progress(anim));
@@ -613,6 +623,9 @@ bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const Render
             }
             break;
         case ShaderUniform:
+            if (forPlane) {
+                return false;
+            }
             if (anim.shader) {
                 ShaderBinder binder{anim.shader};
                 anim.shader->setUniform("animationProgress", progress(anim));
@@ -621,8 +634,52 @@ bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const Render
             }
             break;
         default:
+            if (forPlane) {
+                return false;
+            }
             break;
         }
+    }
+    return true;
+}
+
+void AnimationEffect::updatePlaneTransforms(EffectWindow *w, std::vector<AniData> &list)
+{
+    // Uses the same frame-time values as paintWindow(), so the plane and the composited
+    // window match. Every animation has its own item effect: the first one carries the
+    // whole transform and the others publish an identity, so their geometry is counted once.
+    WindowPaintData planeData;
+    std::optional<Rect> clip;
+    std::optional<PlaneTransform> transform;
+    if (applyAnimations(w, list, planeData, clip, true)) {
+        transform = planeTransformFromPaintData(planeData, clip.transform([](const Rect &rect) {
+            return RectF(rect);
+        }));
+    }
+    bool first = true;
+    for (auto &anim : list) {
+        if (!transform) {
+            anim.itemEffect.setPlaneTransform(std::nullopt);
+        } else {
+            anim.itemEffect.setPlaneTransform(first ? *transform : PlaneTransform());
+        }
+        first = false;
+    }
+}
+
+bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data)
+{
+    auto it = d->m_animations.find(w);
+    if (it == d->m_animations.end()) {
+        return effects->paintWindow(renderTarget, viewport, w, mask, deviceRegion, data);
+    }
+    Region effectiveDeviceRegion = deviceRegion;
+    auto &[window, pair] = *it;
+    auto &[list, rect] = pair;
+    std::optional<Rect> clip;
+    applyAnimations(w, list, data, clip, false);
+    if (clip) {
+        effectiveDeviceRegion &= viewport.mapToDeviceCoordinatesAligned(*clip);
     }
     return effects->paintWindow(renderTarget, viewport, w, mask, effectiveDeviceRegion, data);
 }

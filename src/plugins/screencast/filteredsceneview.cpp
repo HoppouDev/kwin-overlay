@@ -6,6 +6,7 @@
 */
 
 #include "filteredsceneview.h"
+#include "scene/item.h"
 #include "window.h"
 #include "workspace.h"
 
@@ -21,6 +22,9 @@ FilteredSceneView::FilteredSceneView(Scene *scene, LogicalOutput *output, Output
         }
 
         return window->excludeFromCapture();
+    });
+    addItemFilter([](Item *item) {
+        return item->isExcludedFromCapture();
     });
 
     auto setupRepaintOnExcludedFromCapture = [this](Window *window) {

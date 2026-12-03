@@ -60,6 +60,12 @@ public:
     virtual ContentType contentType() const;
     virtual void setScanoutHint(DrmDevice *device, const FormatModifierMap &drmFormats);
 
+    /**
+     * Whether this item should be considered for direct scanout even if it updates rarely.
+     */
+    bool isScanoutPreferred() const;
+    void setScanoutPreferred(bool preferred);
+
     virtual void freeze();
 
     /**
@@ -89,6 +95,7 @@ protected:
     QSize m_bufferSize;
     QSizeF m_destinationSize;
     bool m_hasAlphaChannel = false;
+    bool m_scanoutPreferred = false;
     std::unordered_map<RenderDevice *, std::unique_ptr<Texture>> m_textures;
     std::unordered_map<RenderDevice *, Region> m_damage;
     std::deque<std::chrono::nanoseconds> m_lastDamageTimeDiffs;

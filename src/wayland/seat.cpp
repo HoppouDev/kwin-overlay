@@ -33,9 +33,12 @@
 #include "touch_p.h"
 #include "utils/common.h"
 #include "utils/resource.h"
+#include "windowoverlay_v1.h"
 #include "xdgtopleveldrag_v1.h"
 
 #include <linux/input.h>
+
+#include <QSet>
 
 #include <functional>
 
@@ -416,7 +419,7 @@ QPointF SeatInterface::pointerPos() const
     return d->globalPointer.pos;
 }
 
-std::optional<QPointF> SeatInterfacePrivate::updatePointerPosition(const QPointF &pos)
+std::optional<QList<PointerInterface::Receiver>> SeatInterfacePrivate::updatePointerPosition(const QPointF &pos)
 {
     if (!pointer) {
         return std::nullopt;
@@ -439,10 +442,42 @@ std::optional<QPointF> SeatInterfacePrivate::updatePointerPosition(const QPointF
     }
 
     updatePointerFocus();
-    if (!globalPointer.focus.effectiveSurface) {
-        return std::nullopt;
+    return pointerReceiverPositions();
+}
+
+QList<PointerInterface::Receiver> SeatInterfacePrivate::pointerReceiverPositions() const
+{
+    QList<PointerInterface::Receiver> positions;
+    SurfaceInterface *focusedSurface = globalPointer.focus.surface;
+    if (!focusedSurface) {
+        return positions;
     }
-    return focusedSurface->mapToChild(globalPointer.focus.effectiveSurface, q->focusedPointerSurfaceTransformation().map(pos));
+    const QPointF localPosition = q->focusedPointerSurfaceTransformation().map(globalPointer.pos);
+    const QList<SurfaceInterface *> receivers = pointer->receivers();
+    for (SurfaceInterface *receiver : receivers) {
+        positions.append(PointerInterface::Receiver(receiver, focusedSurface->mapToChild(receiver, localPosition)));
+    }
+    return positions;
+}
+
+QList<PointerInterface::Receiver> SeatInterfacePrivate::pointerReceiversAt(const QPointF &globalPosition) const
+{
+    SurfaceInterface *focusedSurface = globalPointer.focus.surface;
+    const QPointF localPosition = q->focusedPointerSurfaceTransformation().map(globalPosition);
+    QList<PointerInterface::Receiver> receivers = focusedSurface->inputReceiversAt(localPosition, WindowOverlayChannel::Pointer);
+    if (receivers.isEmpty()) {
+        receivers.append(PointerInterface::Receiver(focusedSurface, localPosition));
+    }
+    return receivers;
+}
+
+static QList<SurfaceInterface *> surfacesOf(const QList<PointerInterface::Receiver> &receivers)
+{
+    QList<SurfaceInterface *> surfaces;
+    for (const auto &receiver : receivers) {
+        surfaces.append(receiver.first);
+    }
+    return surfaces;
 }
 
 void SeatInterfacePrivate::updatePointerFocus()
@@ -455,31 +490,39 @@ void SeatInterfacePrivate::updatePointerFocus()
         return state == Pointer::State::Pressed;
     });
     if (implicitGrab) {
-        // the focused surface must stay the same
+        // the focused surfaces must stay the same
         return;
     }
 
-    const auto [effectiveFocusedSurface, localPosition] = focusedSurface->mapToInputSurface(q->focusedPointerSurfaceTransformation().map(globalPointer.pos));
-    if (pointer->focusedSurface() != effectiveFocusedSurface) {
-        globalPointer.focus.effectiveSurface = effectiveFocusedSurface;
-        pointer->sendEnter(effectiveFocusedSurface, localPosition, q->display()->nextSerial());
+    const QList<PointerInterface::Receiver> receivers = pointerReceiversAt(globalPointer.pos);
+    const QList<SurfaceInterface *> surfaces = surfacesOf(receivers);
+    if (pointer->receivers() != surfaces) {
+        globalPointer.focus.effectiveSurface = surfaces.last();
+        pointer->setReceivers(receivers, q->display()->nextSerial());
         if (keyboard) {
-            keyboard->setModifierFocusSurface(effectiveFocusedSurface);
+            keyboard->setModifierFocusSurfaces(surfaces);
         }
+    }
+}
+
+void SeatInterface::updatePointerFocus()
+{
+    if (d->pointer && d->globalPointer.focus.surface && !d->dragInhibitsPointer(d->globalPointer.focus.surface)) {
+        d->updatePointerFocus();
     }
 }
 
 void SeatInterface::notifyPointerMotion(const QPointF &pos)
 {
-    if (const auto localPosition = d->updatePointerPosition(pos)) {
-        d->pointer->sendMotion(*localPosition);
+    if (const auto positions = d->updatePointerPosition(pos)) {
+        d->pointer->sendMotion(*positions);
     }
 }
 
 void SeatInterface::notifyPointerWarp(const QPointF &pos)
 {
-    if (const auto localPosition = d->updatePointerPosition(pos)) {
-        d->pointer->sendWarp(*localPosition);
+    if (const auto positions = d->updatePointerPosition(pos)) {
+        d->pointer->sendWarp(*positions);
     }
 }
 
@@ -586,11 +629,11 @@ void SeatInterface::notifyPointerEnter(SurfaceInterface *surface, const QPointF 
     d->globalPointer.focus.offset = QPointF();
 
     d->globalPointer.pos = position;
-    const auto [effectiveFocusedSurface, localPosition] = surface->mapToInputSurface(focusedPointerSurfaceTransformation().map(position));
-    d->globalPointer.focus.effectiveSurface = effectiveFocusedSurface;
-    d->pointer->sendEnter(effectiveFocusedSurface, localPosition, serial);
+    const QList<PointerInterface::Receiver> receivers = d->pointerReceiversAt(position);
+    d->globalPointer.focus.effectiveSurface = receivers.last().first;
+    d->pointer->setReceivers(receivers, serial);
     if (d->keyboard) {
-        d->keyboard->setModifierFocusSurface(effectiveFocusedSurface);
+        d->keyboard->setModifierFocusSurfaces(surfacesOf(receivers));
     }
 }
 
@@ -608,7 +651,7 @@ void SeatInterface::notifyPointerLeave()
     const quint32 serial = d->display->nextSerial();
     d->pointer->sendLeave(serial);
     if (d->keyboard) {
-        d->keyboard->setModifierFocusSurface(nullptr);
+        d->keyboard->setModifierFocusSurfaces({});
     }
 }
 
@@ -926,11 +969,26 @@ void SeatInterface::setFocusedKeyboardSurface(SurfaceInterface *surface, const Q
 
     Q_EMIT focusedKeyboardSurfaceAboutToChange(surface);
 
+    // focus.surface stays the requested surface; overlays only change who gets the keys.
     d->globalKeyboard.focus.surface = surface;
-    d->keyboard->setFocusedSurface(surface, keys, d->display->nextSerial());
+    d->keyboard->setReceivers(surface ? surface->keyboardReceivers() : QList<SurfaceInterface *>{}, keys, d->display->nextSerial());
 
-    setFocusedDataDeviceSurface(surface);
-    setFocusedTextInputSurface(surface);
+    // Clipboard offers and text input are single-owner state: they go to the primary receiver.
+    setFocusedDataDeviceSurface(d->keyboard->focusedSurface());
+    setFocusedTextInputSurface(d->keyboard->focusedSurface());
+}
+
+void SeatInterface::updateKeyboardFocus()
+{
+    if (!d->keyboard || !d->globalKeyboard.focus.surface) {
+        return;
+    }
+    const QList<SurfaceInterface *> receivers = d->globalKeyboard.focus.surface->keyboardReceivers();
+    if (receivers != d->keyboard->receivers()) {
+        d->keyboard->setReceivers(receivers, KeyboardInterfacePrivate::get(d->keyboard.get())->pressedKeys, d->display->nextSerial());
+        setFocusedDataDeviceSurface(d->keyboard->focusedSurface());
+        setFocusedTextInputSurface(d->keyboard->focusedSurface());
+    }
 }
 
 KeyboardInterface *SeatInterface::keyboard() const
@@ -960,9 +1018,14 @@ void SeatInterface::notifyTouchCancel()
         return;
     }
 
-    // TODO: Avoid sending multiple cancel events to the same client.
+    QSet<ClientConnection *> clients;
     for (const auto &[id, touchPoint] : d->touchPoints) {
-        d->touch->sendCancel(touchPoint->surface);
+        for (const auto &receiver : std::as_const(touchPoint->receivers)) {
+            if (receiver && !clients.contains(receiver->client())) {
+                clients.insert(receiver->client());
+                d->touch->sendCancel(receiver);
+            }
+        }
     }
 
     d->touchPoints.clear();
@@ -1011,11 +1074,20 @@ TouchPoint *SeatInterface::notifyTouchDown(SurfaceInterface *surface, const QPoi
         return {};
     }
 
-    const auto [effectiveTouchedSurface, pos] = surface->mapToInputSurface(globalPosition - surfacePosition);
+    QList<std::pair<SurfaceInterface *, QPointF>> receivers = surface->inputReceiversAt(globalPosition - surfacePosition, WindowOverlayChannel::Touch);
+    if (receivers.isEmpty()) {
+        receivers.append(std::make_pair(surface, globalPosition - surfacePosition));
+    }
     const quint32 serial = display()->nextSerial();
-    d->touch->sendDown(effectiveTouchedSurface, id, serial, pos);
+    for (const auto &[receiver, pos] : receivers) {
+        d->touch->sendDown(receiver, id, serial, pos);
+    }
 
     auto touchPoint = std::make_unique<TouchPoint>(id, serial, surface, this);
+    for (const auto &[receiver, pos] : receivers) {
+        touchPoint->receivers.append(receiver);
+        touchPoint->receiverClients.append(receiver->client());
+    }
     touchPoint->position = globalPosition;
     touchPoint->offset = surfacePosition;
     touchPoint->transformation = QMatrix4x4();
@@ -1042,8 +1114,12 @@ void SeatInterface::notifyTouchMotion(qint32 id, const QPointF &globalPosition)
     touchPoint->position = globalPosition;
 
     if (touchPoint->surface) {
-        const auto [effectiveTouchedSurface, pos] = touchPoint->surface->mapToInputSurface(globalPosition - touchPoint->offset);
-        d->touch->sendMotion(effectiveTouchedSurface, id, pos);
+        const QPointF localPosition = globalPosition - touchPoint->offset;
+        for (const auto &receiver : std::as_const(touchPoint->receivers)) {
+            if (receiver) {
+                d->touch->sendMotion(receiver, id, touchPoint->surface->mapToChild(receiver, localPosition));
+            }
+        }
     }
 
     Q_EMIT touchMoved(id, touchPoint->serial, globalPosition);
@@ -1063,8 +1139,11 @@ void SeatInterface::notifyTouchUp(qint32 id)
     }
 
     TouchPoint *touchPoint = it->second.get();
-    if (touchPoint->client) {
-        d->touch->sendUp(touchPoint->client, id, d->display->nextSerial());
+    const quint32 serial = d->display->nextSerial();
+    for (const auto &client : std::as_const(touchPoint->receiverClients)) {
+        if (client) {
+            d->touch->sendUp(client, id, serial);
+        }
     }
 
     d->touchPoints.erase(it);

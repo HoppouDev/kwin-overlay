@@ -7,6 +7,7 @@
 #include "plugins/slidingnotifications/slidingnotifications.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "scene/item.h"
 #include "scene/windowitem.h"
 #include "wayland/surface.h"
 #include "window.h"
@@ -456,6 +457,11 @@ void SlidingNotificationsEffect::prePaintWindow(RenderView *view, EffectWindow *
 
         data.setTransformed();
         animation->advance(view);
+
+        // Publish for this frame, from the same values paintWindow() uses.
+        WindowPaintData planeData;
+        const std::optional<RectF> clip = applyAnimation(animation.get(), planeData);
+        animation->effect.setPlaneTransform(planeTransformFromPaintData(planeData, clip));
     }
 
     effects->prePaintWindow(view, window, data);
@@ -470,17 +476,25 @@ bool SlidingNotificationsEffect::paintWindow(const RenderTarget &renderTarget, c
 
     const auto &[_, animation] = *it;
     Region clipped = deviceGeometry;
+    if (const std::optional<RectF> clip = applyAnimation(animation.get(), data)) {
+        clipped &= viewport.mapToDeviceCoordinates(*clip).rounded();
+    }
 
+    return effects->paintWindow(renderTarget, viewport, window, mask, clipped, data);
+}
+
+std::optional<RectF> SlidingNotificationsEffect::applyAnimation(NotificationAnimation *animation, WindowPaintData &data)
+{
+    std::optional<RectF> clip;
     if (animation->slide) {
-        clipped &= viewport.mapToDeviceCoordinates(animation->slide->clipArea()).rounded();
+        clip = animation->slide->clipArea();
         animation->slide->apply(data);
     }
 
     if (animation->displace) {
         animation->displace->apply(data);
     }
-
-    return effects->paintWindow(renderTarget, viewport, window, mask, clipped, data);
+    return clip;
 }
 
 void SlidingNotificationsEffect::postPaintScreen()

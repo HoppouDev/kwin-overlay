@@ -224,6 +224,16 @@ bool OutputLayer::preparePresentationTest()
     return true;
 }
 
+qreal OutputLayer::opacity() const
+{
+    return m_opacity;
+}
+
+void OutputLayer::setOpacity(qreal opacity)
+{
+    m_opacity = opacity;
+}
+
 void OutputLayer::setRequiredAlphaBits(uint32_t bits)
 {
     m_requiredAlphaBits = bits;

@@ -448,12 +448,54 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
     const auto info = FormatInfo::get(attrs->format);
     const auto bufferType = info->floatingPoint ? ColorPipeline::InputType::FloatingPoint : ColorPipeline::InputType::FixedPoint;
 
-    layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
+    // What the item's own opacity and its ancestors' effects do to it; the candidate search only
+    // picks items whose effects a plane can reproduce.
+    const auto mapping = candidate->mapToSceneForScanout(candidate->rect(), !effects->hasActiveFullScreenEffect());
+    if (!mapping) {
+        return false;
+    }
+    const PlaneTransform &transform = mapping->transform;
+    if (transform.requiresOpaqueContent && candidate->hasAlphaChannel()) {
+        return false;
+    }
+
+    RectF sourceRect = candidate->bufferSourceBox();
+    if (transform.changesGeometry() || transform.clip) {
+        RectF sceneRect = mapping->sceneRect;
+        if (transform.clip && !transform.clip->contains(sceneRect)) {
+            const RectF clipped = sceneRect & *transform.clip;
+            if (clipped.isEmpty() || candidate->bufferTransform() != OutputTransform::Normal) {
+                return false;
+            }
+            // Crop the source by the same fractions as the clip crops the target.
+            const qreal sx = sourceRect.width() / sceneRect.width();
+            const qreal sy = sourceRect.height() / sceneRect.height();
+            sourceRect = RectF(sourceRect.x() + (clipped.x() - sceneRect.x()) * sx,
+                               sourceRect.y() + (clipped.y() - sceneRect.y()) * sy,
+                               clipped.width() * sx,
+                               clipped.height() * sy);
+            sceneRect = clipped;
+        }
+        layer->setTargetRect(mapGlobalLogicalToOutputDeviceCoordinates(sceneRect, logicalOutput, backendOutput));
+    } else {
+        layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
+    }
     layer->setEnabled(true);
-    layer->setSourceRect(candidate->bufferSourceBox());
+    layer->setSourceRect(sourceRect);
     layer->setBufferTransform(candidate->bufferTransform());
     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
-    layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), backendOutput->layerBlendingColor(), candidate->renderingIntent(), bufferType));
+    const auto blendingColor = backendOutput->layerBlendingColor();
+    std::function<void(ColorPipeline &)> effectColor;
+    if (!transform.color.isEmpty()) {
+        // At the same stage as the renderer applies them: linear light in the target colorimetry.
+        effectColor = [&transform, &blendingColor](ColorPipeline &pipeline) {
+            for (const auto &operation : transform.color) {
+                operation(pipeline, *blendingColor);
+            }
+        };
+    }
+    layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), blendingColor, candidate->renderingIntent(), bufferType, effectColor));
+    layer->setOpacity(transform.opacity);
     if (!layer->earlyScanoutChecks()) {
         return false;
     }
@@ -492,6 +534,7 @@ static bool prepareRendering(RenderView *view, LogicalOutput *logicalOutput, Bac
     layer->setBufferTransform(backendOutput->transform());
     layer->setColor(backendOutput->layerBlendingColor()->withHdrMetadata(reference, usedMaxLuminance), RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline{});
     layer->setRequiredAlphaBits(requiredAlphaBits);
+    layer->setOpacity(1.0);
     return layer->preparePresentationTest();
 }
 

@@ -91,6 +91,13 @@ void OffscreenEffect::redirect(EffectWindow *window)
     }
 }
 
+void OffscreenEffect::setPlaneTransform(EffectWindow *window, const std::optional<PlaneTransform> &transform)
+{
+    if (auto it = d->windows.find(window); it != d->windows.end()) {
+        it->second->m_windowEffect.setPlaneTransform(transform);
+    }
+}
+
 void OffscreenEffect::unredirect(EffectWindow *window)
 {
     auto it = d->windows.find(window);

@@ -38,7 +38,8 @@ static ValueRange getValueRange(std::initializer_list<QVector3D> &&vectors)
     return ret;
 }
 
-ColorPipeline ColorPipeline::create(const std::shared_ptr<ColorDescription> &from, const std::shared_ptr<ColorDescription> &to, RenderingIntent intent, InputType inputType)
+ColorPipeline ColorPipeline::create(const std::shared_ptr<ColorDescription> &from, const std::shared_ptr<ColorDescription> &to, RenderingIntent intent, InputType inputType,
+                                    const std::function<void(ColorPipeline &)> &linearStage)
 {
     // to figure out the most extreme RGB values that could be used, we check the extreme values
     // of the mastering display colorimetry - black, red, green, blue and white
@@ -95,6 +96,10 @@ ColorPipeline ColorPipeline::create(const std::shared_ptr<ColorDescription> &fro
 
     const ValueRange matrixOutputRange = getValueRange({black, red, green, blue, white});
     ret.addMatrix(toOther, matrixOutputRange, ColorspaceType::LinearRGB);
+    if (linearStage) {
+        linearStage(ret);
+    }
+    const ValueRange linearRange = linearStage ? ret.currentOutputRange() : matrixOutputRange;
 
     // NOTE that this is different from currentOutputRange().max, as the range
     // also takes the gamut into account. For tone mapping, we don't care about
@@ -107,10 +112,10 @@ ColorPipeline ColorPipeline::create(const std::shared_ptr<ColorDescription> &fro
     } else if (inputType == InputType::FloatingPoint
                || from->range() == EncodingRange::Limited
                || maxLum < from->transferFunction().maxLuminance
-               || matrixOutputRange.max > maxOutputLuminance * eta) {
+               || linearRange.max > maxOutputLuminance * eta) {
         ret.addClamp(ValueRange{
-            .min = std::max(matrixOutputRange.min, to->minLuminance()),
-            .max = std::min(matrixOutputRange.max, maxOutputLuminance),
+            .min = std::max(linearRange.min, to->minLuminance()),
+            .max = std::min(linearRange.max, maxOutputLuminance),
         });
     }
 
@@ -435,6 +440,20 @@ void ColorPipeline::addClamp(const ValueRange &range)
         },
         .outputSpace = currentOutputSpace(),
     });
+}
+
+void ColorPipeline::addMatrix(const QMatrix4x4 &mat, ColorspaceType outputType)
+{
+    const ValueRange input = currentOutputRange();
+    double minValue = std::numeric_limits<double>::max();
+    double maxValue = std::numeric_limits<double>::lowest();
+    for (int corner = 0; corner < 8; ++corner) {
+        const QVector3D point((corner & 1) ? input.max : input.min, (corner & 2) ? input.max : input.min, (corner & 4) ? input.max : input.min);
+        const QVector3D mapped = mat.map(point);
+        minValue = std::min({minValue, double(mapped.x()), double(mapped.y()), double(mapped.z())});
+        maxValue = std::max({maxValue, double(mapped.x()), double(mapped.y()), double(mapped.z())});
+    }
+    addMatrix(mat, ValueRange{.min = minValue, .max = maxValue}, outputType);
 }
 
 bool ColorPipeline::isIdentity() const

@@ -51,20 +51,62 @@ QList<PointerInterfacePrivate::Resource *> PointerInterfacePrivate::pointersForC
     return resourceMap().values(client->client());
 }
 
+SurfaceInterface *PointerInterfacePrivate::primarySurface() const
+{
+    return receivers.isEmpty() ? nullptr : receivers.last().surface.data();
+}
+
+const PointerInterfacePrivate::Receiver *PointerInterfacePrivate::cursorOwner() const
+{
+    return receivers.isEmpty() ? nullptr : &receivers.first();
+}
+
+bool PointerInterfacePrivate::acceptsCursorRequest(wl_client *client, quint32 serial) const
+{
+    const Receiver *owner = cursorOwner();
+    if (!owner || !owner->surface) {
+        return false;
+    }
+    if (owner->surface->client()->client() != client) {
+        qCDebug(KWIN_CORE, "Denied cursor request from a client that does not own the cursor");
+        return false;
+    }
+    return owner->serial == serial;
+}
+
+PointerInterfacePrivate::CachedCursor &PointerInterfacePrivate::cachedCursor(ClientConnection *client)
+{
+    auto it = cursors.find(client);
+    if (it == cursors.end()) {
+        it = cursors.emplace(client, CachedCursor()).first;
+        it->second.clientDestroyConnection = QObject::connect(client, &ClientConnection::aboutToBeDestroyed, q, [this, client]() {
+            cursors.erase(client);
+        });
+    }
+    return it->second;
+}
+
+void PointerInterfacePrivate::emitCursor(ClientConnection *client)
+{
+    auto it = cursors.find(client);
+    if (it == cursors.end()) {
+        return;
+    }
+    if (it->second.isShape) {
+        Q_EMIT q->cursorChanged(it->second.shape);
+    } else if (it->second.surfaceCursor) {
+        Q_EMIT q->cursorChanged(it->second.surfaceCursor.get());
+    }
+}
+
 void PointerInterfacePrivate::pointer_set_cursor(Resource *resource, uint32_t serial, ::wl_resource *surface_resource, int32_t hotspot_x, int32_t hotspot_y)
 {
     SurfaceInterface *surface = nullptr;
 
-    if (!focusedSurface) {
+    if (!acceptsCursorRequest(resource->client(), serial)) {
         return;
     }
-    if (focusedSurface->client()->client() != resource->client()) {
-        qCDebug(KWIN_CORE, "Denied set_cursor request from unfocused client");
-        return;
-    }
-    if (focusedSerial != serial) {
-        return;
-    }
+    SurfaceInterface *owner = cursorOwner()->surface;
 
     if (surface_resource) {
         surface = SurfaceInterface::get(surface_resource);
@@ -84,13 +126,15 @@ void PointerInterfacePrivate::pointer_set_cursor(Resource *resource, uint32_t se
         }
     }
 
-    if (!cursor) {
-        cursor = std::make_unique<PointerSurfaceCursor>();
+    CachedCursor &cached = cachedCursor(owner->client());
+    if (!cached.surfaceCursor) {
+        cached.surfaceCursor = std::make_unique<PointerSurfaceCursor>();
     }
-    cursor->d->hotspot = QPointF(hotspot_x, hotspot_y) / (focusedSurface->serverScale() * focusedSurface->clientToCompositorScale());
-    cursor->d->surface = surface;
+    cached.isShape = false;
+    cached.surfaceCursor->d->hotspot = QPointF(hotspot_x, hotspot_y) / (owner->serverScale() * owner->clientToCompositorScale());
+    cached.surfaceCursor->d->surface = surface;
 
-    Q_EMIT q->cursorChanged(cursor.get());
+    Q_EMIT q->cursorChanged(cached.surfaceCursor.get());
 }
 
 void PointerInterfacePrivate::pointer_release(Resource *resource)
@@ -100,39 +144,66 @@ void PointerInterfacePrivate::pointer_release(Resource *resource)
 
 void PointerInterfacePrivate::pointer_bind_resource(Resource *resource)
 {
-    const ClientConnection *focusedClient = focusedSurface ? focusedSurface->client() : nullptr;
-
-    if (focusedClient && focusedClient->client() == resource->client()) {
-        const QPointF position = focusedSurface->toSurfaceLocal(lastPosition);
-        send_enter(resource->handle, focusedSerial, focusedSurface->resource(), wl_fixed_from_double(position.x()), wl_fixed_from_double(position.y()));
+    for (const Receiver &receiver : std::as_const(receivers)) {
+        if (!receiver.surface || receiver.surface->client()->client() != resource->client()) {
+            continue;
+        }
+        const QPointF position = receiver.surface->toSurfaceLocal(lastPositions.value(receiver.surface));
+        send_enter(resource->handle, receiver.serial, receiver.surface->resource(), wl_fixed_from_double(position.x()), wl_fixed_from_double(position.y()));
         if (resource->version() >= WL_POINTER_FRAME_SINCE_VERSION) {
             send_frame(resource->handle);
         }
     }
 }
 
-void PointerInterfacePrivate::sendLeave(quint32 serial)
+void PointerInterfacePrivate::sendLeave(SurfaceInterface *surface, quint32 serial)
 {
-    const QList<Resource *> pointerResources = pointersForClient(focusedSurface->client());
+    const QList<Resource *> pointerResources = pointersForClient(surface->client());
     for (Resource *resource : pointerResources) {
-        send_leave(resource->handle, serial, focusedSurface->resource());
+        send_leave(resource->handle, serial, surface->resource());
     }
 }
 
-void PointerInterfacePrivate::sendEnter(const QPointF &position, quint32 serial)
+void PointerInterfacePrivate::sendEnter(SurfaceInterface *surface, const QPointF &position, quint32 serial)
 {
-    const QList<Resource *> pointerResources = pointersForClient(focusedSurface->client());
+    const QPointF localPosition = surface->toSurfaceLocal(position);
+    const QList<Resource *> pointerResources = pointersForClient(surface->client());
     for (Resource *resource : pointerResources) {
-        send_enter(resource->handle, serial, focusedSurface->resource(), wl_fixed_from_double(position.x()), wl_fixed_from_double(position.y()));
+        send_enter(resource->handle, serial, surface->resource(), wl_fixed_from_double(localPosition.x()), wl_fixed_from_double(localPosition.y()));
+    }
+}
+
+void PointerInterfacePrivate::sendFrame(ClientConnection *client)
+{
+    const QList<Resource *> pointerResources = pointersForClient(client);
+    for (Resource *resource : pointerResources) {
+        if (resource->version() >= WL_POINTER_FRAME_SINCE_VERSION) {
+            send_frame(resource->handle);
+        }
     }
 }
 
 void PointerInterfacePrivate::sendFrame()
 {
-    const QList<Resource *> pointerResources = pointersForClient(focusedSurface->client());
-    for (Resource *resource : pointerResources) {
-        if (resource->version() >= WL_POINTER_FRAME_SINCE_VERSION) {
-            send_frame(resource->handle);
+    for (const Receiver &receiver : std::as_const(receivers)) {
+        if (receiver.surface) {
+            sendFrame(receiver.surface->client());
+        }
+    }
+}
+
+void PointerInterfacePrivate::removeReceiver(SurfaceInterface *surface, quint32 serial, bool frame)
+{
+    for (auto it = receivers.begin(); it != receivers.end(); ++it) {
+        if (it->surface == surface) {
+            QObject::disconnect(it->destroyConnection);
+            sendLeave(surface, serial);
+            if (frame) {
+                sendFrame(surface->client());
+            }
+            receivers.erase(it);
+            lastPositions.remove(surface);
+            return;
         }
     }
 }
@@ -158,55 +229,135 @@ PointerInterface::~PointerInterface()
 
 SurfaceInterface *PointerInterface::focusedSurface() const
 {
-    return d->focusedSurface;
+    return d->primarySurface();
 }
 
 quint32 PointerInterface::focusedSerial() const
 {
-    return d->focusedSerial;
+    return d->receivers.isEmpty() ? 0 : d->receivers.last().serial;
+}
+
+QList<SurfaceInterface *> PointerInterface::receivers() const
+{
+    QList<SurfaceInterface *> surfaces;
+    for (const auto &receiver : std::as_const(d->receivers)) {
+        if (receiver.surface) {
+            surfaces.append(receiver.surface);
+        }
+    }
+    return surfaces;
+}
+
+SurfaceInterface *PointerInterface::cursorSurface() const
+{
+    const PointerInterfacePrivate::Receiver *owner = d->cursorOwner();
+    return owner ? owner->surface.data() : nullptr;
+}
+
+quint32 PointerInterface::cursorSerial() const
+{
+    const PointerInterfacePrivate::Receiver *owner = d->cursorOwner();
+    return owner ? owner->serial : 0;
+}
+
+bool PointerInterface::setCursorShape(wl_client *client, quint32 serial, const QByteArray &shape)
+{
+    if (!d->acceptsCursorRequest(client, serial)) {
+        return false;
+    }
+    PointerInterfacePrivate::CachedCursor &cached = d->cachedCursor(cursorSurface()->client());
+    cached.isShape = true;
+    cached.shape = shape;
+    Q_EMIT cursorChanged(shape);
+    return true;
 }
 
 void PointerInterface::sendEnter(SurfaceInterface *surface, const QPointF &position, quint32 serial)
 {
-    if (d->focusedSurface == surface) {
-        return;
-    }
+    setReceivers({Receiver(surface, position)}, serial);
+}
 
-    if (d->focusedSurface) {
-        d->sendLeave(serial);
-        if (d->focusedSurface->client() != surface->client()) {
-            d->sendFrame();
+void PointerInterface::setReceivers(const QList<Receiver> &receivers, quint32 serial)
+{
+    SurfaceInterface *previousOwner = cursorSurface();
+
+    bool changed = false;
+    QList<ClientConnection *> framedClients;
+    // Leave first, so a client that moves between its own surfaces gets leave before enter.
+    for (int i = d->receivers.size() - 1; i >= 0; --i) {
+        SurfaceInterface *surface = d->receivers[i].surface;
+        const bool kept = surface && std::ranges::any_of(receivers, [surface](const Receiver &receiver) {
+            return receiver.first == surface;
+        });
+        if (!kept) {
+            if (surface) {
+                if (!framedClients.contains(surface->client())) {
+                    framedClients.append(surface->client());
+                }
+                d->removeReceiver(surface, serial, false);
+            } else {
+                d->receivers.removeAt(i);
+            }
+            changed = true;
         }
-        disconnect(d->destroyConnection);
     }
 
-    d->focusedSurface = surface;
-    d->focusedSerial = serial;
-    d->destroyConnection = connect(d->focusedSurface, &SurfaceInterface::aboutToBeDestroyed, this, [this]() {
-        d->sendLeave(d->seat->display()->nextSerial());
-        d->sendFrame();
-        d->focusedSurface = nullptr;
+    QList<PointerInterfacePrivate::Receiver> ordered;
+    bool serialUsed = false;
+    // Enter the primary receiver first, so it gets the given serial.
+    for (auto it = receivers.crbegin(); it != receivers.crend(); ++it) {
+        SurfaceInterface *surface = it->first;
+        d->lastPositions[surface] = it->second;
+        auto existing = std::ranges::find_if(d->receivers, [surface](const PointerInterfacePrivate::Receiver &receiver) {
+            return receiver.surface == surface;
+        });
+        if (existing != d->receivers.end()) {
+            ordered.prepend(*existing);
+            continue;
+        }
+
+        PointerInterfacePrivate::Receiver receiver;
+        receiver.surface = surface;
+        receiver.serial = serialUsed ? d->seat->display()->nextSerial() : serial;
+        serialUsed = true;
+        receiver.destroyConnection = connect(surface, &SurfaceInterface::aboutToBeDestroyed, this, [this, surface]() {
+            d->removeReceiver(surface, d->seat->display()->nextSerial());
+            Q_EMIT focusedSurfaceChanged();
+        });
+        d->sendEnter(surface, it->second, receiver.serial);
+        if (!framedClients.contains(surface->client())) {
+            framedClients.append(surface->client());
+        }
+        ordered.prepend(receiver);
+        changed = true;
+    }
+    d->receivers = ordered;
+    for (ClientConnection *client : std::as_const(framedClients)) {
+        d->sendFrame(client);
+    }
+
+    if (changed) {
+        SurfaceInterface *owner = cursorSurface();
+        if (owner && owner != previousOwner && (!previousOwner || owner->client() != previousOwner->client())) {
+            d->emitCursor(owner->client());
+        }
         Q_EMIT focusedSurfaceChanged();
-    });
-
-    d->sendEnter(d->focusedSurface->toSurfaceLocal(position), serial);
-    d->sendFrame();
-    d->lastPosition = position;
-
-    Q_EMIT focusedSurfaceChanged();
+    }
 }
 
 void PointerInterface::sendLeave(quint32 serial)
 {
-    if (!d->focusedSurface) {
+    if (d->receivers.isEmpty()) {
         return;
     }
 
-    d->sendLeave(serial);
-    d->sendFrame();
-
-    d->focusedSurface = nullptr;
-    disconnect(d->destroyConnection);
+    const auto receivers = d->receivers;
+    for (const auto &receiver : receivers) {
+        if (receiver.surface) {
+            d->removeReceiver(receiver.surface, serial);
+        }
+    }
+    d->receivers.clear();
 
     Q_EMIT focusedSurfaceChanged();
 }
@@ -225,14 +376,15 @@ static quint32 pointerButtonStateToWaylandState(PointerButtonState state)
 
 void PointerInterface::sendButton(quint32 button, PointerButtonState state, quint32 serial)
 {
-    if (!d->focusedSurface) {
-        return;
-    }
-
-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
     const quint32 waylandState = pointerButtonStateToWaylandState(state);
-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
-        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, waylandState);
+    for (const auto &receiver : std::as_const(d->receivers)) {
+        if (!receiver.surface) {
+            continue;
+        }
+        const auto pointerResources = d->pointersForClient(receiver.surface->client());
+        for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+            d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, waylandState);
+        }
     }
 }
 
@@ -281,7 +433,7 @@ static void updateAccumulators(Qt::Orientation orientation, qreal delta, qint32 
 
 void PointerInterface::sendAxis(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerAxisSource source, bool inverted)
 {
-    if (!d->focusedSurface) {
+    if (d->receivers.isEmpty()) {
         return;
     }
 
@@ -295,8 +447,13 @@ void PointerInterface::sendAxis(Qt::Orientation orientation, qreal delta, qint32
         valueAxisLowRes = delta;
     }
 
-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+    QList<PointerInterfacePrivate::Resource *> pointerResources;
+    for (const auto &receiver : std::as_const(d->receivers)) {
+        if (receiver.surface) {
+            pointerResources.append(d->pointersForClient(receiver.surface->client()));
+        }
+    }
+    for (PointerInterfacePrivate::Resource *resource : std::as_const(pointerResources)) {
         const quint32 version = resource->version();
 
         // Don't send anything if the client doesn't support high-res scrolling and
@@ -363,58 +520,50 @@ void PointerInterface::sendAxis(Qt::Orientation orientation, qreal delta, qint32
     }
 }
 
-void PointerInterface::sendMotion(const QPointF &position)
+void PointerInterface::sendMotion(const QList<Receiver> &positions)
 {
-    d->lastPosition = position;
-
-    if (!d->focusedSurface) {
-        return;
-    }
-
-    const QPointF localPos = d->focusedSurface->toSurfaceLocal(position);
-
-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
-        d->send_motion(resource->handle, d->seat->timestamp().count(), wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
+    for (const auto &[surface, position] : positions) {
+        d->lastPositions[surface] = position;
+        const QPointF localPos = surface->toSurfaceLocal(position);
+        const auto pointerResources = d->pointersForClient(surface->client());
+        for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+            d->send_motion(resource->handle, d->seat->timestamp().count(), wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
+        }
     }
 }
 
-void PointerInterface::sendWarp(const QPointF &position)
+void PointerInterface::sendWarp(const QList<Receiver> &positions)
 {
-    d->lastPosition = position;
-
-    if (!d->focusedSurface) {
-        return;
-    }
-
-    const QPointF localPos = d->focusedSurface->toSurfaceLocal(position);
-
-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
-        if (resource->version() >= WL_POINTER_WARP_SINCE_VERSION) {
-            d->send_warp(resource->handle, wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
-        } else {
-            // Warps don't generate relative motion, and synthesizing relative motion from a warp can confuse games,
-            // so send a relative motion event with a zero delta to signal the warp instead.
-            const std::chrono::milliseconds timestampMs = d->seat->timestamp();
-            d->send_motion(resource->handle, timestampMs.count(), wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
-
-            auto relativePointer = RelativePointerV1Interface::get(this);
-            if (relativePointer) {
-                const std::chrono::microseconds timestampUs = std::chrono::duration_cast<std::chrono::microseconds>(timestampMs);
-                relativePointer->sendRelativeMotion(QPointF(0, 0), QPointF(0, 0), timestampUs);
+    for (const auto &[surface, position] : positions) {
+        d->lastPositions[surface] = position;
+        const QPointF localPos = surface->toSurfaceLocal(position);
+        const auto pointerResources = d->pointersForClient(surface->client());
+        for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+            if (resource->version() >= WL_POINTER_WARP_SINCE_VERSION) {
+                d->send_warp(resource->handle, wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
+            } else {
+                // Warps don't generate relative motion, and synthesizing relative motion from a warp can confuse games,
+                // so send a relative motion event with a zero delta to signal the warp instead.
+                const std::chrono::milliseconds timestampMs = d->seat->timestamp();
+                d->send_motion(resource->handle, timestampMs.count(), wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
+            }
+        }
+        if (std::ranges::any_of(pointerResources, [](PointerInterfacePrivate::Resource *resource) {
+            return resource->version() < WL_POINTER_WARP_SINCE_VERSION;
+        })) {
+            if (auto relativePointer = RelativePointerV1Interface::get(this)) {
+                const std::chrono::microseconds timestampUs = std::chrono::duration_cast<std::chrono::microseconds>(d->seat->timestamp());
+                relativePointer->sendRelativeMotion(surface, QPointF(0, 0), QPointF(0, 0), timestampUs);
             }
         }
         // TODO: Make PointerInputRedirection send a frame event instead.
-        d->sendFrame();
+        d->sendFrame(surface->client());
     }
 }
 
 void PointerInterface::sendFrame()
 {
-    if (d->focusedSurface) {
-        d->sendFrame();
-    }
+    d->sendFrame();
 }
 
 SeatInterface *PointerInterface::seat() const

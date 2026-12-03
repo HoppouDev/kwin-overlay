@@ -28,9 +28,14 @@ public:
     ~KeyboardInterface() override;
 
     /**
-     * @returns the focused SurfaceInterface on this keyboard resource, if any.
+     * @returns the focused SurfaceInterface on this keyboard resource, if any. With window
+     * overlays this is the primary (lowest) receiver.
      */
     SurfaceInterface *focusedSurface() const;
+    /**
+     * @returns all surfaces that receive keys, ordered from the top to the bottom.
+     */
+    QList<SurfaceInterface *> receivers() const;
 
     /**
      * @returns The key repeat in character per second
@@ -63,7 +68,8 @@ public:
 
 private:
     void setFocusedSurface(SurfaceInterface *surface, const QList<quint32> &keys, quint32 serial);
-    void setModifierFocusSurface(SurfaceInterface *surface);
+    void setReceivers(const QList<SurfaceInterface *> &receivers, const QList<quint32> &keys, quint32 serial);
+    void setModifierFocusSurfaces(const QList<SurfaceInterface *> &surfaces);
     friend class SeatInterface;
     friend class SeatInterfacePrivate;
     friend class KeyboardInterfacePrivate;

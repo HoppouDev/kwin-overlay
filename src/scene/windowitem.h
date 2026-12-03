@@ -62,6 +62,11 @@ public:
     void elevate();
     void deelevate();
 
+    /**
+     * Makes damage of @p item and its descendant surface items count as damage of the window.
+     */
+    void addSurfaceItemDamageConnects(KWin::Item *item);
+
 protected:
     explicit WindowItem(Window *window, Item *parent = nullptr);
     void updateSurfaceItem(std::unique_ptr<SurfaceItem> &&surfaceItem);
@@ -76,7 +81,6 @@ private Q_SLOTS:
     void updateGeometry();
     void updateOpacity();
     void updateStackingOrder();
-    void addSurfaceItemDamageConnects(KWin::Item *item);
 
 private:
     bool computeVisibility() const;

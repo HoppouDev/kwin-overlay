@@ -7,6 +7,7 @@
 #pragma once
 
 // KWayland
+#include "pointer.h"
 #include "seat.h"
 // Qt
 #include <QHash>
@@ -105,8 +106,10 @@ public:
     Pointer globalPointer;
     void updatePointerButtonSerial(quint32 button, quint32 serial);
     void updatePointerButtonState(quint32 button, Pointer::State state);
-    std::optional<QPointF> updatePointerPosition(const QPointF &pos);
+    std::optional<QList<PointerInterface::Receiver>> updatePointerPosition(const QPointF &pos);
     void updatePointerFocus();
+    QList<PointerInterface::Receiver> pointerReceiverPositions() const;
+    QList<PointerInterface::Receiver> pointerReceiversAt(const QPointF &globalPosition) const;
 
     // Keyboard related members
     struct Keyboard

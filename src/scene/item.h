@@ -18,6 +18,8 @@
 #include <QPointer>
 #include <QTransform>
 
+#include <functional>
+
 #include <optional>
 
 namespace KWin
@@ -34,6 +36,53 @@ class SceneView;
 class ItemRenderer;
 class RenderDevice;
 
+class ColorPipeline;
+
+/**
+ * What an effect does to an item, in a form a scanout plane can reproduce.
+ */
+struct KWIN_EXPORT PlaneTransform
+{
+    /**
+     * Maps a point of the item to its parent as position + translation + scale * point.
+     */
+    QPointF scale = QPointF(1, 1);
+    QPointF translation;
+    /**
+     * Visible area in scene coordinates, after the transform.
+     */
+    std::optional<RectF> clip;
+    qreal opacity = 1.0;
+    /**
+     * Color operations, each appended to a pipeline whose current stage is linear light in the
+     * target's colorimetry, the stage where the renderer applies brightness and saturation.
+     */
+    QList<std::function<void(ColorPipeline &pipeline, const ColorDescription &target)>> color;
+    /**
+     * The color operations are only correct for opaque content.
+     */
+    bool requiresOpaqueContent = false;
+    /**
+     * The color operations are only correct if no other effect changes the color, for example
+     * because the shader applies its own operations in an order a plane can't reproduce.
+     */
+    bool exclusiveColor = false;
+    /**
+     * The color operations are only correct if nothing makes the item translucent.
+     */
+    bool requiresFullOpacity = false;
+
+    bool changesGeometry() const;
+    /**
+     * Combines @p other into this. Fails if both change the geometry.
+     */
+    bool combine(const PlaneTransform &other);
+    /**
+     * Maps @p rect from the item's coordinates into its parent's.
+     */
+    RectF mapToParent(const RectF &rect, const QPointF &itemPosition) const;
+};
+
 class KWIN_EXPORT ItemEffect
 {
 public:
@@ -46,8 +95,16 @@ public:
     ItemEffect &operator=(const ItemEffect &copy) = delete;
     ItemEffect &operator=(ItemEffect &&move);
 
+    /**
+     * Publishes what the effect does to the item for the current frame. Without a value (the
+     * default) the effect can't be reproduced by a scanout plane.
+     */
+    void setPlaneTransform(const std::optional<PlaneTransform> &transform);
+    const std::optional<PlaneTransform> &planeTransform() const;
+
 private:
     QPointer<Item> m_item;
+    std::optional<PlaneTransform> m_planeTransform;
 };
 
 /**
@@ -176,6 +233,38 @@ public:
     bool hasEffects() const;
     void addEffect();
     void removeEffect();
+    /**
+     * Returns what all active effects do, if every one of them can be reproduced by a scanout
+     * plane and at most one changes the geometry.
+     */
+    std::optional<PlaneTransform> combinedPlaneTransform() const;
+
+    struct ScanoutMapping
+    {
+        // The rect in scene coordinates, before the clip is applied.
+        RectF sceneRect;
+        // Everything the item and its ancestors do to it; opacity includes the items' own opacity.
+        PlaneTransform transform;
+    };
+    /**
+     * Maps @p rect to the scene like the renderer does, including the plane transforms of the
+     * ancestors' effects. Returns nothing if an ancestor's effect can't be reproduced by a plane.
+     * With @p separateRigidItems, items that ignore their parent's effects are drawn on their own,
+     * without those effects and without the ancestors' opacity.
+     */
+    std::optional<ScanoutMapping> mapToSceneForScanout(const RectF &rect, bool separateRigidItems) const;
+
+    /**
+     * Whether this item is left out of screencasts and screenshots.
+     */
+    bool isExcludedFromCapture() const;
+    void setExcludedFromCapture(bool excluded);
+
+    /**
+     * Whether per-window effects of the window this item belongs to are not applied to it.
+     */
+    bool ignoresParentEffects() const;
+    void setIgnoresParentEffects(bool ignores);
 
     void collectItems(QList<QPointer<Item>> &list, LogicalOutput *filter, SceneView *viewFilter);
     void prepareFrame(SceneView *view, LogicalOutput *output, std::chrono::nanoseconds timestamp);
@@ -254,8 +343,12 @@ private:
     RenderingIntent m_renderingIntent = RenderingIntent::Perceptual;
     PresentationModeHint m_presentationHint = PresentationModeHint::VSync;
     int m_effectCount = 0;
+    QList<ItemEffect *> m_itemEffects;
+    bool m_excludedFromCapture = false;
+    bool m_ignoresParentEffects = false;
 
     friend class Scene;
+    friend class ItemEffect;
 };
 
 } // namespace KWin

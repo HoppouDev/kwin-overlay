@@ -7,7 +7,9 @@
 */
 
 #include "effect/effect.h"
+#include "core/colorpipeline.h"
 #include "effect/effecthandler.h"
+#include "scene/item.h"
 
 #include <KConfigGroup>
 
@@ -553,6 +555,41 @@ bool EffectPluginFactory::enabledByDefault() const
 bool EffectPluginFactory::isSupported() const
 {
     return true;
+}
+
+std::optional<PlaneTransform> planeTransformFromPaintData(const WindowPaintData &data, const std::optional<RectF> &clip)
+{
+    if (data.rotationAngle() != 0 || data.crossFadeProgress() != 0 || data.zScale() != 1) {
+        return std::nullopt;
+    }
+    PlaneTransform transform;
+    transform.scale = QPointF(data.xScale(), data.yScale());
+    transform.translation = QPointF(data.xTranslation(), data.yTranslation());
+    transform.clip = clip;
+    transform.opacity = data.opacity();
+    const qreal brightness = data.brightness();
+    const qreal saturation = data.saturation();
+    if (brightness != 1 || saturation != 1) {
+        // Matches the renderer: saturation, then brightness, in linear light of the target.
+        transform.color.append([brightness, saturation](ColorPipeline &pipeline, const ColorDescription &target) {
+            pipeline.addMatrix(brightnessSaturationMatrix(brightness, saturation, target), ColorspaceType::LinearRGB);
+        });
+    }
+    return transform;
+}
+
+QMatrix4x4 brightnessSaturationMatrix(qreal brightness, qreal saturation, const ColorDescription &target)
+{
+    // adjustSaturation() in saturation.glsl: mix(vec3(Y), rgb, saturation), Y = dot(rgb, luminance row)
+    const QMatrix4x4 &toXYZ = target.containerColorimetry().toXYZ();
+    const QVector3D luminance(toXYZ(1, 0), toXYZ(1, 1), toXYZ(1, 2));
+    QMatrix4x4 matrix;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            matrix(row, column) = brightness * ((row == column ? saturation : 0) + (1 - saturation) * luminance[column]);
+        }
+    }
+    return matrix;
 }
 
 } // namespace KWin

@@ -34,6 +34,7 @@ class ColorSurfaceV1;
 class ColorFeedbackSurfaceV1;
 class LinuxDrmSyncObjSurfaceV1;
 class AlphaModifierSurfaceV1;
+class WindowOverlayV1;
 class FifoV1Surface;
 class FifoBarrier;
 class ColorRepresentationSurfaceV1;
@@ -211,6 +212,13 @@ public:
     QList<ColorFeedbackSurfaceV1 *> colorFeedbackSurfaces;
     LinuxDrmSyncObjSurfaceV1 *syncObjV1 = nullptr;
     AlphaModifierSurfaceV1 *alphaModifier = nullptr;
+    // Set when this surface is a window overlay.
+    WindowOverlayV1 *windowOverlay = nullptr;
+    // The overlays attached to this surface, ordered from the bottom to the top.
+    QList<WindowOverlayV1 *> overlays;
+    void setOverlays(const QList<WindowOverlayV1 *> &stack);
+    // The input surface at a position, ignoring overlays.
+    SurfaceInterface *ownInputSurfaceAt(const QPointF &position);
     FifoV1Surface *fifoSurface = nullptr;
     ColorRepresentationSurfaceV1 *colorRepresentation = nullptr;
     ExtBackgroundEffectSurfaceV1 *extBackgroundeffect = nullptr;

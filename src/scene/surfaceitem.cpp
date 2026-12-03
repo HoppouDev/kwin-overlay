@@ -288,6 +288,16 @@ bool SurfaceItem::hasAlphaChannel() const
     return m_hasAlphaChannel;
 }
 
+bool SurfaceItem::isScanoutPreferred() const
+{
+    return m_scanoutPreferred;
+}
+
+void SurfaceItem::setScanoutPreferred(bool preferred)
+{
+    m_scanoutPreferred = preferred;
+}
+
 } // namespace KWin
 
 #include "moc_surfaceitem.cpp"

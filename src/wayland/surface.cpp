@@ -26,6 +26,7 @@
 #include "surface_p.h"
 #include "transaction.h"
 #include "utils/resource.h"
+#include "windowoverlay_v1.h"
 
 #include <algorithm>
 #include <cmath>
@@ -921,16 +922,24 @@ SubSurfaceInterface *SurfaceInterface::subSurface() const
 
 SurfaceInterface *SurfaceInterface::mainSurface()
 {
-    return subSurface() ? subSurface()->mainSurface() : this;
+    if (subSurface()) {
+        return subSurface()->mainSurface()->mainSurface();
+    }
+    if (const WindowOverlayV1 *overlay = d->windowOverlay; overlay && overlay->target()) {
+        return overlay->target()->mainSurface();
+    }
+    return this;
 }
 
 QPointF SurfaceInterface::mapToMainSurface(const QPointF &localPoint) const
 {
     if (subSurface()) {
         return subSurface()->parentSurface()->mapToMainSurface(localPoint + subSurface()->position());
-    } else {
-        return localPoint;
     }
+    if (const WindowOverlayV1 *overlay = d->windowOverlay; overlay && overlay->target()) {
+        return overlay->target()->mapToMainSurface(localPoint + overlay->offset());
+    }
+    return localPoint;
 }
 
 QSizeF SurfaceInterface::size() const
@@ -1065,29 +1074,86 @@ SurfaceInterface *SurfaceInterface::surfaceAt(const QPointF &position)
 
 SurfaceInterface *SurfaceInterface::inputSurfaceAt(const QPointF &position)
 {
+    if (!d->overlays.isEmpty()) {
+        const QList<std::pair<SurfaceInterface *, QPointF>> receivers = inputReceiversAt(position, WindowOverlayChannel::Pointer);
+        return receivers.isEmpty() ? nullptr : receivers.last().first;
+    }
+    return d->ownInputSurfaceAt(position);
+}
+
+QList<std::pair<SurfaceInterface *, QPointF>> SurfaceInterface::inputReceiversAt(const QPointF &position, WindowOverlayChannel channel)
+{
+    SurfaceInterface *own = d->ownInputSurfaceAt(position);
+    if (d->overlays.isEmpty()) {
+        return own ? QList<std::pair<SurfaceInterface *, QPointF>>{std::make_pair(own, mapToChild(own, position))} : QList<std::pair<SurfaceInterface *, QPointF>>{};
+    }
+
+    QList<std::pair<SurfaceInterface *, QPointF>> receivers;
+    const QList<WindowOverlayV1 *> route = WindowOverlayV1::route(d->overlays, channel, position, own != nullptr);
+    for (WindowOverlayV1 *overlay : route) {
+        if (!overlay) {
+            if (own) {
+                receivers.append(std::make_pair(own, mapToChild(own, position)));
+            }
+            continue;
+        }
+        const QPointF overlayPosition = position - overlay->offset();
+        SurfaceInterface *surface = overlay->surface()->inputSurfaceAt(overlayPosition);
+        if (!surface) {
+            // An "all" overlay that is outside its own input region.
+            surface = overlay->surface();
+        }
+        receivers.append(std::make_pair(surface, mapToChild(surface, position)));
+    }
+    return receivers;
+}
+
+QList<SurfaceInterface *> SurfaceInterface::keyboardReceivers()
+{
+    if (d->overlays.isEmpty()) {
+        return {this};
+    }
+    QList<SurfaceInterface *> receivers;
+    const QList<WindowOverlayV1 *> route = WindowOverlayV1::route(d->overlays, WindowOverlayChannel::Keyboard, QPointF(), true);
+    for (WindowOverlayV1 *overlay : route) {
+        receivers.append(overlay ? overlay->surface() : this);
+    }
+    return receivers;
+}
+
+QList<WindowOverlayV1 *> SurfaceInterface::overlays() const
+{
+    return d->overlays;
+}
+
+void SurfaceInterfacePrivate::setOverlays(const QList<WindowOverlayV1 *> &stack)
+{
+    overlays = stack;
+}
+
+SurfaceInterface *SurfaceInterfacePrivate::ownInputSurfaceAt(const QPointF &position)
+{
     // TODO: Most of this is very similar to SurfaceInterface::surfaceAt
     //       Is there a way to reduce the code duplication?
-    if (!isMapped()) {
+    if (!mapped) {
         return nullptr;
     }
 
-    for (auto it = d->current->subsurface.above.crbegin(); it != d->current->subsurface.above.crend(); ++it) {
-        const SubSurfaceInterface *current = *it;
-        auto surface = current->surface();
-        if (auto s = surface->inputSurfaceAt(position - current->position())) {
+    for (auto it = current->subsurface.above.crbegin(); it != current->subsurface.above.crend(); ++it) {
+        const SubSurfaceInterface *child = *it;
+        if (auto s = child->surface()->inputSurfaceAt(position - child->position())) {
             return s;
         }
     }
 
     // check whether the geometry and input region contain the pos
-    if (d->inputContains(position)) {
-        return this;
+    if (inputContains(position)) {
+        return q;
     }
 
-    for (auto it = d->current->subsurface.below.crbegin(); it != d->current->subsurface.below.crend(); ++it) {
-        const SubSurfaceInterface *current = *it;
-        auto surface = current->surface();
-        if (auto s = surface->inputSurfaceAt(position - current->position())) {
+    for (auto it = current->subsurface.below.crbegin(); it != current->subsurface.below.crend(); ++it) {
+        const SubSurfaceInterface *child = *it;
+        if (auto s = child->surface()->inputSurfaceAt(position - child->position())) {
             return s;
         }
     }
@@ -1140,13 +1206,15 @@ QPointF SurfaceInterface::mapToChild(SurfaceInterface *child, const QPointF &poi
     SurfaceInterface *surface = child;
 
     while (surface != this) {
-        SubSurfaceInterface *subsurface = surface->subSurface();
-        if (Q_UNLIKELY(!subsurface)) {
+        if (SubSurfaceInterface *subsurface = surface->subSurface()) {
+            local -= subsurface->position();
+            surface = subsurface->parentSurface();
+        } else if (const WindowOverlayV1 *overlay = WindowOverlayV1::get(surface); overlay && overlay->target()) {
+            local -= overlay->offset();
+            surface = overlay->target();
+        } else {
             return QPointF();
         }
-
-        local -= subsurface->position();
-        surface = subsurface->parentSurface();
     }
 
     return local;

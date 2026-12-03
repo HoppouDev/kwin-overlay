@@ -10,9 +10,11 @@
 
 #include "invert.h"
 
+#include "core/colorpipeline.h"
 #include "effect/effecthandler.h"
 #include "opengl/glplatform.h"
 #include "opengl/glutils.h"
+#include "scene/item.h"
 #include <KGlobalAccel>
 #include <KLocalizedString>
 #include <QAction>
@@ -85,6 +87,31 @@ void InvertEffect::invert(EffectWindow *window)
 
     redirect(window);
     setShader(window, m_shader.get());
+    setPlaneTransform(window, planeTransform());
+}
+
+PlaneTransform InvertEffect::planeTransform()
+{
+    PlaneTransform transform;
+    // invert.frag inverts in gamma 2.2 relative to the reference luminance. It unpremultiplies
+    // first and applies the opacity afterwards, which a plane only matches without alpha.
+    transform.color.append([](ColorPipeline &pipeline, const ColorDescription &target) {
+        const TransferFunction gamma22(TransferFunction::gamma22, 0, target.referenceLuminance());
+        pipeline.addInverseTransferFunction(gamma22, ColorspaceType::NonLinearRGB);
+        // Also keeps addMatrix() from folding the offset into the transfer function, which
+        // isn't valid for a negating matrix. The shader's result above the reference is undefined.
+        pipeline.addClamp(ValueRange{.min = 0, .max = 1});
+        const QMatrix4x4 invert(-1, 0, 0, 1,
+                                0, -1, 0, 1,
+                                0, 0, -1, 1,
+                                0, 0, 0, 1);
+        pipeline.addMatrix(invert, ColorspaceType::NonLinearRGB);
+        pipeline.addTransferFunction(gamma22, ColorspaceType::LinearRGB);
+    });
+    transform.requiresOpaqueContent = true;
+    transform.requiresFullOpacity = true;
+    transform.exclusiveColor = true;
+    return transform;
 }
 
 void InvertEffect::uninvert(EffectWindow *window)

@@ -106,6 +106,10 @@ private:
     QHash<const EffectWindow *, AnimationData> m_animationsData;
 
     RectF damagedLogicalArea(EffectWindow *w, const AnimationData animData);
+    /**
+     * Applies the slide of @p w to @p data, as painting does, and returns the clip in scene coordinates.
+     */
+    RectF applySlide(EffectWindow *w, const TimeLine &timeLine, WindowPaintData &data);
 };
 
 inline int SlidingPopupsEffect::slideInDuration() const

@@ -49,6 +49,10 @@ public:
     quint32 serial = 0;
     QPointer<ClientConnection> client;
     QPointer<SurfaceInterface> surface;
+    // The surfaces that get this touch point, fixed from down to up, ordered from the top to the bottom.
+    QList<QPointer<SurfaceInterface>> receivers;
+    // Their clients; up still reaches a client whose surface is gone.
+    QList<QPointer<ClientConnection>> receiverClients;
     SeatInterface *seat = nullptr;
     QPointF position;
     QPointF offset;
@@ -265,6 +269,11 @@ public:
      */
     void notifyPointerEnter(SurfaceInterface *surface, const QPointF &position, const QMatrix4x4 &transformation);
     void notifyPointerLeave();
+    /**
+     * Re-routes the pointer to the receivers at the current position, for example after a window
+     * overlay changed. Does nothing while a button is held.
+     */
+    void updatePointerFocus();
     /**
      * @returns The currently focused pointer surface, that is the surface receiving pointer events.
      * @see notifyPointerEnter
@@ -531,6 +540,10 @@ public:
      */
     void setFocusedKeyboardSurface(SurfaceInterface *surface, const QList<quint32> &keys = {});
     SurfaceInterface *focusedKeyboardSurface() const;
+    /**
+     * Re-routes keyboard input of the focused surface, for example after a window overlay changed.
+     */
+    void updateKeyboardFocus();
     KeyboardInterface *keyboard() const;
     void notifyKeyboardKey(quint32 keyCode, KeyboardKeyState state, uint32_t serial);
     void notifyKeyboardModifiers(quint32 depressed, quint32 latched, quint32 locked, quint32 group);

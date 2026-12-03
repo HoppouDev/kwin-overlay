@@ -16,6 +16,7 @@ qt6_generate_wayland_protocol_client_sources(KWinIntegrationTestFramework
         ${Wayland_DATADIR}/wayland.xml
 
         ${CMAKE_SOURCE_DIR}/src/wayland/protocols/wlr-layer-shell-unstable-v1.xml
+        ${CMAKE_SOURCE_DIR}/src/wayland/protocols/xx-window-overlay-v1.xml
         ${WaylandProtocols_DATADIR}/stable/presentation-time/presentation-time.xml
         ${WaylandProtocols_DATADIR}/stable/tablet/tablet-v2.xml
         ${WaylandProtocols_DATADIR}/stable/viewporter/viewporter.xml
@@ -170,6 +171,7 @@ integrationTest(NAME testWorkspace SRCS workspace_test.cpp)
 integrationTest(NAME testMouseActions SRCS mouseactions_test.cpp LIBS)
 integrationTest(NAME testColorManagement SRCS test_colormanagement.cpp)
 integrationTest(NAME testAlphaModifier SRCS alpha_modifier_test.cpp)
+integrationTest(NAME testWindowOverlay SRCS window_overlay_test.cpp OPTIONAL_LIBS XCB::ICCCM)
 integrationTest(NAME testTearingControl SRCS tearing_control_test.cpp)
 integrationTest(NAME testKeyboardInput SRCS keyboard_input_test.cpp)
 integrationTest(NAME testFifo SRCS test_fifo.cpp PROPERTIES RUN_SERIAL TRUE)

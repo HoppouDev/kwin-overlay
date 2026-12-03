@@ -4321,6 +4321,9 @@ void X11Window::setShortcutInternal()
 
 bool X11Window::hitTest(const QPointF &point) const
 {
+    if (hitsOverlay(point)) {
+        return true;
+    }
     if (isDecorated()) {
         if (m_decoration.inputRegion.contains(mapToFrame(point))) {
             return true;

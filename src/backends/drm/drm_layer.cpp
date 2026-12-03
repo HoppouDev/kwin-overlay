@@ -182,6 +182,9 @@ bool DrmPipelineLayer::earlyScanoutChecks()
         // it's likely not worth making this code more complicated to handle those edge cases
         return false;
     }
+    if (opacity() < 1.0 && (!m_plane || !m_plane->alpha.isValid())) {
+        return false;
+    }
     if (!m_colorPipeline.isIdentity()) {
         if (!m_plane || drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
             return false;

@@ -31,19 +31,44 @@ void KeyboardInterfacePrivate::keyboard_release(Resource *resource)
 
 void KeyboardInterfacePrivate::keyboard_bind_resource(Resource *resource)
 {
-    const ClientConnection *focusedClient = focusedSurface ? focusedSurface->client() : nullptr;
-
     sendRepeatInfo(resource);
     if (!keymap.isNull()) {
         sendKeymap(resource);
     }
 
-    if (focusedClient && focusedClient->client() == resource->client()) {
+    for (const Receiver &receiver : std::as_const(receivers)) {
+        if (!receiver.surface || receiver.surface->client()->client() != resource->client()) {
+            continue;
+        }
         const QByteArray keysData = QByteArray::fromRawData(reinterpret_cast<const char *>(pressedKeys.data()), sizeof(quint32) * pressedKeys.count());
         const quint32 serial = seat->display()->nextSerial();
 
-        send_enter(resource->handle, serial, focusedSurface->resource(), keysData);
+        send_enter(resource->handle, serial, receiver.surface->resource(), keysData);
         send_modifiers(resource->handle, serial, modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group);
+    }
+}
+
+SurfaceInterface *KeyboardInterfacePrivate::primarySurface() const
+{
+    return receivers.isEmpty() ? nullptr : receivers.last().surface.data();
+}
+
+bool KeyboardInterfacePrivate::isReceiver(SurfaceInterface *surface) const
+{
+    return std::ranges::any_of(receivers, [surface](const Receiver &receiver) {
+        return receiver.surface == surface;
+    });
+}
+
+void KeyboardInterfacePrivate::removeReceiver(SurfaceInterface *surface, quint32 serial)
+{
+    for (auto it = receivers.begin(); it != receivers.end(); ++it) {
+        if (it->surface == surface) {
+            QObject::disconnect(it->destroyConnection);
+            sendLeave(surface, serial);
+            receivers.erase(it);
+            return;
+        }
     }
 }
 
@@ -158,39 +183,70 @@ void KeyboardInterfacePrivate::sendModifiers(SurfaceInterface *surface)
 
 void KeyboardInterface::setFocusedSurface(SurfaceInterface *surface, const QList<quint32> &keys, quint32 serial)
 {
-    if (d->focusedSurface == surface) {
-        return;
-    }
-
-    if (d->focusedSurface) {
-        d->sendLeave(d->focusedSurface, serial);
-        disconnect(d->destroyConnection);
-    }
-
-    d->focusedSurface = surface;
-    d->pressedKeys = keys;
-
-    if (!d->focusedSurface) {
-        return;
-    }
-    d->destroyConnection = connect(d->focusedSurface, &SurfaceInterface::aboutToBeDestroyed, this, [this] {
-        d->sendLeave(d->focusedSurface, d->seat->display()->nextSerial());
-        d->focusedSurface = nullptr;
-    });
-
-    d->sendEnter(d->focusedSurface, serial);
-    d->sendModifiers(d->focusedSurface);
+    setReceivers(surface ? QList<SurfaceInterface *>{surface} : QList<SurfaceInterface *>{}, keys, serial);
 }
 
-void KeyboardInterface::setModifierFocusSurface(SurfaceInterface *surface)
+void KeyboardInterface::setReceivers(const QList<SurfaceInterface *> &receivers, const QList<quint32> &keys, quint32 serial)
 {
-    if (d->modifierFocusSurface == surface) {
+    if (receivers == this->receivers()) {
+        // Like before overlays: refocusing the same surface keeps the tracked key state.
         return;
     }
-    d->modifierFocusSurface = surface;
-    if (d->modifierFocusSurface && d->focusedSurface != d->modifierFocusSurface) {
-        d->modifiers.serial = d->seat->display()->nextSerial();
-        d->sendModifiers(d->modifierFocusSurface);
+
+    for (int i = d->receivers.size() - 1; i >= 0; --i) {
+        SurfaceInterface *surface = d->receivers[i].surface;
+        if (!surface) {
+            d->receivers.removeAt(i);
+        } else if (!receivers.contains(surface)) {
+            d->removeReceiver(surface, serial);
+        }
+    }
+
+    d->pressedKeys = keys;
+
+    QList<KeyboardInterfacePrivate::Receiver> ordered;
+    bool serialUsed = false;
+    for (auto it = receivers.crbegin(); it != receivers.crend(); ++it) {
+        SurfaceInterface *surface = *it;
+        auto existing = std::ranges::find_if(d->receivers, [surface](const KeyboardInterfacePrivate::Receiver &receiver) {
+            return receiver.surface == surface;
+        });
+        if (existing != d->receivers.end()) {
+            ordered.prepend(*existing);
+            continue;
+        }
+
+        KeyboardInterfacePrivate::Receiver receiver;
+        receiver.surface = surface;
+        receiver.destroyConnection = connect(surface, &SurfaceInterface::aboutToBeDestroyed, this, [this, surface] {
+            d->removeReceiver(surface, d->seat->display()->nextSerial());
+        });
+        const quint32 enterSerial = serialUsed ? d->seat->display()->nextSerial() : serial;
+        serialUsed = true;
+        d->sendEnter(surface, enterSerial);
+        d->sendModifiers(surface);
+        ordered.prepend(receiver);
+    }
+    d->receivers = ordered;
+}
+
+void KeyboardInterface::setModifierFocusSurfaces(const QList<SurfaceInterface *> &surfaces)
+{
+    QList<QPointer<SurfaceInterface>> added;
+    for (SurfaceInterface *surface : surfaces) {
+        if (!d->modifierFocusSurfaces.contains(surface)) {
+            added.append(surface);
+        }
+    }
+    d->modifierFocusSurfaces.clear();
+    for (SurfaceInterface *surface : surfaces) {
+        d->modifierFocusSurfaces.append(surface);
+    }
+    for (const auto &surface : std::as_const(added)) {
+        if (surface && !d->isReceiver(surface)) {
+            d->modifiers.serial = d->seat->display()->nextSerial();
+            d->sendModifiers(surface);
+        }
     }
 }
 
@@ -220,7 +276,7 @@ void KeyboardInterface::sendKey(quint32 key, KeyboardKeyState state, ClientConne
 
 void KeyboardInterface::sendKey(quint32 key, KeyboardKeyState state, uint32_t serial)
 {
-    if (!d->focusedSurface) {
+    if (d->receivers.isEmpty()) {
         return;
     }
 
@@ -228,7 +284,12 @@ void KeyboardInterface::sendKey(quint32 key, KeyboardKeyState state, uint32_t se
         return;
     }
 
-    sendKey(key, state, d->focusedSurface->client(), serial);
+    const auto receivers = d->receivers;
+    for (const auto &receiver : receivers) {
+        if (receiver.surface) {
+            sendKey(key, state, receiver.surface->client(), serial);
+        }
+    }
 }
 
 void KeyboardInterface::sendModifiers(quint32 depressed, quint32 latched, quint32 locked, quint32 group)
@@ -254,13 +315,17 @@ void KeyboardInterface::sendModifiers(quint32 depressed, quint32 latched, quint3
         return;
     }
 
-    if (d->focusedSurface) {
-        d->modifiers.serial = d->seat->display()->nextSerial();
-        d->sendModifiers(d->focusedSurface, depressed, latched, locked, group, d->modifiers.serial);
+    for (const auto &receiver : std::as_const(d->receivers)) {
+        if (receiver.surface) {
+            d->modifiers.serial = d->seat->display()->nextSerial();
+            d->sendModifiers(receiver.surface, depressed, latched, locked, group, d->modifiers.serial);
+        }
     }
-    if (d->modifierFocusSurface && d->focusedSurface != d->modifierFocusSurface) {
-        d->modifiers.serial = d->seat->display()->nextSerial();
-        d->sendModifiers(d->modifierFocusSurface, depressed, latched, locked, group, d->modifiers.serial);
+    for (const auto &surface : std::as_const(d->modifierFocusSurfaces)) {
+        if (surface && !d->isReceiver(surface)) {
+            d->modifiers.serial = d->seat->display()->nextSerial();
+            d->sendModifiers(surface, depressed, latched, locked, group, d->modifiers.serial);
+        }
     }
 }
 
@@ -285,7 +350,18 @@ void KeyboardInterface::setRepeatInfo(qint32 charactersPerSecond, qint32 delay)
 
 SurfaceInterface *KeyboardInterface::focusedSurface() const
 {
-    return d->focusedSurface;
+    return d->primarySurface();
+}
+
+QList<SurfaceInterface *> KeyboardInterface::receivers() const
+{
+    QList<SurfaceInterface *> surfaces;
+    for (const auto &receiver : std::as_const(d->receivers)) {
+        if (receiver.surface) {
+            surfaces.append(receiver.surface);
+        }
+    }
+    return surfaces;
 }
 
 qint32 KeyboardInterface::keyRepeatDelay() const

@@ -91,6 +91,7 @@
 #include "wayland/xdgtopleveldrag_v1.h"
 #include "wayland/xdgtoplevelicon_v1.h"
 #include "wayland/xdgtopleveltag_v1.h"
+#include "windowoverlayv1integration.h"
 #include "workspace.h"
 #include "xdgactivationv1.h"
 #include "xdgshellintegration.h"
@@ -137,6 +138,7 @@ public:
         QByteArrayLiteral("kde_lockscreen_overlay_v1"),
         QByteArrayLiteral("wp_security_context_manager_v1"),
         QByteArrayLiteral("ext_data_control_manager_v1"),
+        QByteArrayLiteral("xx_window_overlay_manager_v1"),
     };
 
     const QSet<QByteArray> inputmethodInterfaces = {"zwp_input_panel_v1", "zwp_input_method_v1"};
@@ -540,6 +542,11 @@ void WaylandServer::initWorkspace()
     auto layerShellV1Integration = new LayerShellV1Integration(this);
     connect(layerShellV1Integration, &LayerShellV1Integration::windowCreated,
             this, &WaylandServer::registerWindow);
+
+    // Off by default: with it, any unsandboxed client can read the active target's keys.
+    if (environmentVariableBoolValue("KWIN_WAYLAND_SUPPORT_XX_WINDOW_OVERLAY_V1").value_or(false)) {
+        new WindowOverlayV1Integration(this);
+    }
 
     if (environmentVariableBoolValue("KWIN_WAYLAND_SUPPORT_XX_PIP_V1").value_or(true)) {
         auto pipV1Integration = new XXPipV1Integration(this);

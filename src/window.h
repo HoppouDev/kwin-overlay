@@ -880,6 +880,10 @@ public:
      * from the global screen coordinates to the buffer-local coordinates.
      */
     QPointF mapToLocal(const QPointF &point) const;
+    /**
+     * Whether a window overlay takes the input at @p point, which is in global coordinates.
+     */
+    bool hitsOverlay(const QPointF &point) const;
     QPointF mapFromLocal(const QPointF &point) const;
 
     /*!

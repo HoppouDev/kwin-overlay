@@ -2097,6 +2097,19 @@ public:
 /**
  * The remaining default input filter which forwards events to other windows
  */
+/**
+ * The surface a tablet tool event goes to. It stays fixed while the tip is down, like a pointer's implicit grab.
+ */
+static std::pair<SurfaceInterface *, QPointF> tabletTarget(Window *window, TabletToolV2Interface *tool, const QPointF &position)
+{
+    const QPointF local = window->mapToLocal(position);
+    SurfaceInterface *current = tool->currentSurface();
+    if (tool->downSerial() && current && current->mainSurface() == window->surface()) {
+        return std::make_pair(current, window->surface()->mapToChild(current, local));
+    }
+    return window->surface()->mapToInputSurface(local);
+}
+
 class ForwardInputFilter : public InputEventFilter
 {
 public:
@@ -2280,7 +2293,7 @@ public:
         TabletToolV2Interface *tool = seat->tool(event->tool);
         TabletV2Interface *tablet = seat->tablet(event->device);
 
-        const auto [surface, surfaceLocalPos] = window->surface()->mapToInputSurface(window->mapToLocal(event->position));
+        const auto [surface, surfaceLocalPos] = tabletTarget(window, tool, event->position);
         tool->setCurrentSurface(surface);
 
         if (!tool->isClientSupported() || !tablet->isSurfaceSupported(surface)) {
@@ -2322,7 +2335,7 @@ public:
         TabletToolV2Interface *tool = seat->tool(event->tool);
         TabletV2Interface *tablet = seat->tablet(event->device);
 
-        const auto [surface, surfaceLocalPos] = window->surface()->mapToInputSurface(window->mapToLocal(event->position));
+        const auto [surface, surfaceLocalPos] = tabletTarget(window, tool, event->position);
         tool->setCurrentSurface(surface);
 
         if (!tool->isClientSupported() || !tablet->isSurfaceSupported(surface)) {
@@ -2362,7 +2375,7 @@ public:
         TabletToolV2Interface *tool = seat->tool(event->tool);
         TabletV2Interface *tablet = seat->tablet(event->device);
 
-        const auto [surface, surfaceLocalPos] = window->surface()->mapToInputSurface(window->mapToLocal(event->position));
+        const auto [surface, surfaceLocalPos] = tabletTarget(window, tool, event->position);
         tool->setCurrentSurface(surface);
 
         if (!tool->isClientSupported() || !tablet->isSurfaceSupported(surface)) {
@@ -3685,7 +3698,7 @@ void InputDeviceHandler::updateDecoration()
     Decoration::DecoratedWindowImpl *decoration = nullptr;
     auto hover = m_hover.window.data();
     if (hover && hover->decoratedWindow()) {
-        if (!hover->clientGeometry().contains(position())) {
+        if (!hover->clientGeometry().contains(position()) && !hover->hitsOverlay(position())) {
             // input device above decoration
             decoration = hover->decoratedWindow();
         }

@@ -313,6 +313,11 @@ void SceneView::removeUnderlay(RenderView *view)
 
 bool SceneView::shouldRenderItem(Item *item) const
 {
+    if (std::ranges::any_of(m_itemFilters, [item](const auto &filter) {
+        return filter(item);
+    })) {
+        return false;
+    }
     return std::ranges::none_of(m_exclusiveViews, [item](RenderView *view) {
         return view->shouldRenderItem(item);
     });
@@ -340,6 +345,11 @@ Scene *SceneView::scene() const
 void SceneView::addWindowFilter(std::function<bool(Window *)> filter)
 {
     m_windowFilters.push_back(filter);
+}
+
+void SceneView::addItemFilter(std::function<bool(Item *)> filter)
+{
+    m_itemFilters.push_back(filter);
 }
 
 bool SceneView::shouldHideWindow(Window *window) const

@@ -21,6 +21,14 @@ add_test(NAME kwayland-testWaylandServerSeat COMMAND testWaylandServerSeat)
 ecm_mark_as_test(testWaylandServerSeat)
 
 ########################################################
+# Test WindowOverlayRoute
+########################################################
+add_executable(testWindowOverlayRoute test_window_overlay_route.cpp)
+target_link_libraries(testWindowOverlayRoute Qt::Test kwin)
+add_test(NAME kwayland-testWindowOverlayRoute COMMAND testWindowOverlayRoute)
+ecm_mark_as_test(testWindowOverlayRoute)
+
+########################################################
 # Test No XDG_RUNTIME_DIR
 ########################################################
 add_executable(testNoXdgRuntimeDir test_no_xdg_runtime_dir.cpp)

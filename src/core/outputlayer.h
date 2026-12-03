@@ -146,6 +146,12 @@ public:
     void setColor(const std::shared_ptr<ColorDescription> &color, RenderingIntent intent, const ColorPipeline &pipeline);
 
     /**
+     * The opacity the layer is blended with, for example through a plane's alpha property.
+     */
+    qreal opacity() const;
+    void setOpacity(qreal opacity);
+
+    /**
      * Set the required bits for compositing on this plane. Direct scanout is not affected.
      */
     void setRequiredAlphaBits(uint32_t bits);
@@ -179,6 +185,7 @@ protected:
     QPointer<SurfaceItem> m_scanoutCandidate;
     QPointer<BackendOutput> m_output;
     uint32_t m_requiredAlphaBits = 0;
+    qreal m_opacity = 1.0;
     bool m_repaintScheduled = false;
     RenderLoop *m_renderLoop = nullptr;
     int m_zpos = 0;

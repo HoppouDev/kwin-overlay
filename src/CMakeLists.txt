@@ -243,6 +243,7 @@ target_sources(kwin PRIVATE
     xdgactivationv1.cpp
     xdgshellintegration.cpp
     xdgshellwindow.cpp
+    windowoverlayv1integration.cpp
     xkb.cpp
     xxpipv1integration.cpp
     xxpipv1window.cpp

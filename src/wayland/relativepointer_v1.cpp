@@ -73,14 +73,19 @@ void RelativePointerV1Interface::zwp_relative_pointer_v1_destroy(Resource *resou
 
 void RelativePointerV1Interface::sendRelativeMotion(const QPointF &delta, const QPointF &deltaNonAccelerated, std::chrono::microseconds time)
 {
-    if (!pointer->focusedSurface()) {
-        return;
+    // Every receiver gets the motion: while the target holds a pointer lock, those are the
+    // target and the overlays that take all of its input.
+    const QList<SurfaceInterface *> receivers = pointer->receivers();
+    for (SurfaceInterface *surface : receivers) {
+        sendRelativeMotion(surface, delta, deltaNonAccelerated, time);
     }
+}
 
-    const QPointF scaledDelta = pointer->focusedSurface()->toSurfaceLocal(delta);
+void RelativePointerV1Interface::sendRelativeMotion(SurfaceInterface *surface, const QPointF &delta, const QPointF &deltaNonAccelerated, std::chrono::microseconds time)
+{
+    const QPointF scaledDelta = surface->toSurfaceLocal(delta);
 
-    ClientConnection *focusedClient = pointer->focusedSurface()->client();
-    const QList<Resource *> pointerResources = resourceMap().values(focusedClient->client());
+    const QList<Resource *> pointerResources = resourceMap().values(surface->client()->client());
     for (Resource *pointerResource : pointerResources) {
         send_relative_motion(pointerResource->handle,
                              time.count() >> 32,

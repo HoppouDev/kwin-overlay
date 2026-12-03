@@ -195,12 +195,7 @@ void CursorShapeDeviceV1Interface::wp_cursor_shape_device_v1_set_shape(Resource 
         return;
     }
     if (pointer) {
-        if (!pointer->focusedSurface() || pointer->focusedSurface()->client()->client() != resource->client()) {
-            return;
-        }
-        if (pointer->focusedSerial() == serial) {
-            Q_EMIT pointer->cursorChanged(shapeName(shape));
-        }
+        pointer->setCursorShape(resource->client(), serial, shapeName(shape));
     } else if (tabletTool) {
         if (!tabletTool->currentSurface() || tabletTool->currentSurface()->client()->client() != resource->client()) {
             return;

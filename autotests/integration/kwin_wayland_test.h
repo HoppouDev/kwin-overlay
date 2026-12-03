@@ -57,6 +57,7 @@
 #include "qwayland-xdg-shell.h"
 #include "qwayland-xdg-toplevel-drag-v1.h"
 #include "qwayland-xdg-toplevel-tag-v1.h"
+#include "qwayland-xx-window-overlay-v1.h"
 #include "qwayland-zkde-screencast-unstable-v1.h"
 
 namespace KWayland
@@ -844,6 +845,7 @@ enum class AdditionalWaylandInterface : uint64_t {
     CommitTiming = 1ull << 35,
     PointerWarp = 1ull << 36,
     XdgToplevelTagV1 = 1ull << 37,
+    WindowOverlayV1 = 1ull << 38,
 };
 Q_DECLARE_FLAGS(AdditionalWaylandInterfaces, AdditionalWaylandInterface)
 
@@ -1073,6 +1075,41 @@ class AlphaModifierSurfaceV1 : public QtWayland::wp_alpha_modifier_surface_v1
 public:
     explicit AlphaModifierSurfaceV1(::wp_alpha_modifier_surface_v1 *object);
     ~AlphaModifierSurfaceV1() override;
+};
+
+class WindowOverlayManagerV1 : public QtWayland::xx_window_overlay_manager_v1
+{
+public:
+    explicit WindowOverlayManagerV1(::wl_registry *registry, uint32_t id, int version);
+    ~WindowOverlayManagerV1() override;
+};
+
+/**
+ * Records the events of an xx_window_overlay_v1.
+ */
+class WindowOverlayV1 : public QObject, public QtWayland::xx_window_overlay_v1
+{
+    Q_OBJECT
+
+public:
+    explicit WindowOverlayV1(::xx_window_overlay_v1 *object);
+    ~WindowOverlayV1() override;
+
+    std::optional<uint32_t> inputState(uint32_t channel) const;
+
+    QHash<uint32_t, uint32_t> inputStates;
+    QSize configureSize;
+    bool closed = false;
+
+Q_SIGNALS:
+    void inputStateChanged(uint32_t channel, uint32_t state);
+    void configured(const QSize &size);
+    void closedReceived();
+
+private:
+    void xx_window_overlay_v1_input_state(uint32_t channel, uint32_t state) override;
+    void xx_window_overlay_v1_configure(int32_t width, int32_t height) override;
+    void xx_window_overlay_v1_closed() override;
 };
 
 class TearingControlManagerV1 : public QtWayland::wp_tearing_control_manager_v1
@@ -1334,6 +1371,7 @@ struct Connection
     std::unique_ptr<ColorRepresentationV1> colorRepresentation;
     std::unique_ptr<WaylandClient::Viewporter> viewporter;
     std::unique_ptr<AlphaModifierV1> alphaModifier;
+    std::unique_ptr<WindowOverlayManagerV1> windowOverlayManager;
     std::unique_ptr<TearingControlManagerV1> tearingControl;
     // TODO port everything away from KWayland::Client::Seat
     std::unique_ptr<WlSeat> kwinSeat;
@@ -1421,6 +1459,7 @@ WaylandClient::LinuxDmabufV1 *linuxDmabuf();
 ColorRepresentationV1 *colorRepresentation();
 WaylandClient::Viewporter *viewporter();
 AlphaModifierV1 *alphaModifier();
+WindowOverlayManagerV1 *windowOverlayManager();
 TearingControlManagerV1 *tearingControl();
 PointerWarpV1 *pointerWarp();
 Connection *connection();

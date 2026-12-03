@@ -502,6 +502,22 @@ private:
     const std::unique_ptr<WindowPaintDataPrivate> d;
 };
 
+struct PlaneTransform;
+
+/*!
+ * Returns what \a data and the logical \a clip (in scene coordinates) do to a window, in a
+ * form a scanout plane can reproduce, or nothing if a plane can't (rotation, cross-fade).
+ * Effects use it to publish the same values their paint code uses.
+ */
+KWIN_EXPORT std::optional<PlaneTransform> planeTransformFromPaintData(const WindowPaintData &data, const std::optional<RectF> &clip);
+
+class ColorDescription;
+
+/*!
+ * The matrix the renderer applies for \a brightness and \a saturation, in linear light of \a target.
+ */
+KWIN_EXPORT QMatrix4x4 brightnessSaturationMatrix(qreal brightness, qreal saturation, const ColorDescription &target);
+
 /*!
  * \class KWin::ScreenPrePaintData
  * \inmodule KWin

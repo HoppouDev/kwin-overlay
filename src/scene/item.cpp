@@ -844,6 +844,16 @@ void Item::setIgnoresParentEffects(bool ignores)
     m_ignoresParentEffects = ignores;
 }
 
+bool Item::followsParentFrames() const
+{
+    return m_followsParentFrames;
+}
+
+void Item::setFollowsParentFrames(bool follows)
+{
+    m_followsParentFrames = follows;
+}
+
 void Item::collectItems(QList<QPointer<Item>> &list, LogicalOutput *filter, SceneView *viewFilter)
 {
     // The visibility of the item itself is not checked here to be able to paint hidden items for

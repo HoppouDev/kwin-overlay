@@ -90,6 +90,12 @@
       wl_surface.commit. Overlay commits do not depend on commits of the
       target window.
 
+      Overlays are presented in step with their target. While the target
+      drives the refresh rate, for example with adaptive sync, an overlay
+      commit does not cause a refresh on its own: its content is shown with
+      the target's next frame, or after a short bounded delay if that frame
+      does not come. Frame callbacks therefore follow the target's cadence.
+
       Input is routed separately per channel. For each event the stack is
       walked from the top. Each overlay whose area matches receives the
       event, and the walk stops at the first receiver whose propagation is

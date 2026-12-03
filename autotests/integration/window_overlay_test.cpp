@@ -6,6 +6,9 @@
 
 #include "kwin_wayland_test.h"
 
+#include "core/backendoutput.h"
+#include "core/output.h"
+#include "core/renderloop.h"
 #include "input.h"
 #include "pointer_input.h"
 #include "scene/surfaceitem_wayland.h"
@@ -86,6 +89,7 @@ private Q_SLOTS:
     void testCommitTiming();
     void testKeyboardRegionError();
     void testSecondOverlayError();
+    void testAdaptiveSyncFollowsWindow();
 #if KWIN_BUILD_X11
     void testXwaylandTarget();
 #endif
@@ -690,6 +694,68 @@ void WindowOverlayTest::testSecondOverlayError()
     auto second = std::make_unique<Test::WindowOverlayV1>(m_b->connection->windowOverlayManager->get_overlay(*b.surface, m_window->internalId().toString()));
     QVERIFY(errorSpy.wait());
     QCOMPARE(m_b->connection->connection->errorCode(), EPROTO);
+}
+
+void WindowOverlayTest::testAdaptiveSyncFollowsWindow()
+{
+    // Under adaptive sync the window alone sets the refresh rate: an overlay commit doesn't start
+    // a frame of its own, it goes out with the window's next frame.
+    RenderLoop *loop = workspace()->outputs().front()->backendOutput()->renderLoop();
+    loop->setPresentationMode(PresentationMode::AdaptiveSync);
+    const auto resetMode = qScopeGuard([loop]() {
+        loop->setPresentationMode(PresentationMode::VSync);
+    });
+
+    OverlaySurface b = createOverlay(m_b.get(), m_window, QRect(0, 0, 50, 50));
+    QTRY_COMPARE(m_window->surface()->overlays().size(), 1);
+    QTRY_VERIFY(serverOverlay(0)->surface()->isMapped());
+    // The window's open animation repaints it every frame; wait until only commits drive frames.
+    QTRY_VERIFY(!m_window->windowItem()->hasEffects());
+
+    const auto renderWindow = [this]() {
+        Test::render(m_a->connection->shm, m_surface.get(), QSize(200, 200), Qt::blue);
+        m_a->connection->sync();
+    };
+    const auto renderOverlay = [this, &b]() {
+        Test::render(m_b->connection->shm, b.surface.get(), QSize(50, 50), Qt::red);
+        m_b->connection->sync();
+    };
+
+    // The window renders at about 100 fps, so it drives the refresh rate.
+    for (int i = 0; i < 6 && loop->repaintDriver() != m_window->windowItem(); ++i) {
+        renderWindow();
+        QTest::qWait(10);
+    }
+    QCOMPARE(loop->repaintDriver(), m_window->windowItem());
+
+    // Counts, not QSignalSpy::wait(): a frame can be requested while a client round trip spins the
+    // event loop, before a wait would start listening.
+    QSignalSpy frames(loop, &RenderLoop::frameRequested);
+    QTest::qWait(15);
+    frames.clear();
+
+    // An overlay commit alone doesn't start a frame...
+    renderOverlay();
+    QTest::qWait(20);
+    QCOMPARE(frames.count(), 0);
+    // ...the window's next frame takes it along.
+    renderWindow();
+    QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 40);
+
+    // If the window's frame doesn't come, the overlay is still shown within a bounded time.
+    QTest::qWait(15);
+    frames.clear();
+    renderOverlay();
+    QTest::qWait(15);
+    QCOMPARE(frames.count(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 80);
+
+    // Without adaptive sync, an overlay commit is presented on the next refresh as before.
+    loop->setPresentationMode(PresentationMode::VSync);
+    QTest::qWait(20);
+    frames.clear();
+    renderOverlay();
+    QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 40);
 }
 
 #if KWIN_BUILD_X11

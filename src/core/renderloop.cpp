@@ -293,10 +293,22 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
         return;
     }
     const auto surfaceItem = repaintDriver();
-    if ((item || outputLayer) && d->output && surfaceItem && item != surfaceItem && (!item || !surfaceItem->isAncestorOf(item))) {
+    if ((item || outputLayer) && d->output && surfaceItem) {
         constexpr std::chrono::milliseconds s_delayVrrTimer = 1'000ms / 30;
-        d->delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, this);
-        return;
+        const bool partOfDriver = item && (item == surfaceItem || surfaceItem->isAncestorOf(item));
+        if (!partOfDriver) {
+            d->delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, this);
+            return;
+        }
+        if (followsDriverFrames(item, surfaceItem)) {
+            // e.g. a window overlay: it is shown with the window's next frame, so the refresh rate
+            // follows the window alone. The timer only bounds the wait if that frame doesn't come,
+            // so it isn't restarted by the next follower repaint.
+            if (!d->delayedVrrTimer.isActive()) {
+                d->delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, this);
+            }
+            return;
+        }
     }
     d->delayedVrrTimer.stop();
 
@@ -310,6 +322,16 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
     } else {
         d->pendingReschedule = presentNotBefore.value_or(std::chrono::steady_clock::now());
     }
+}
+
+bool RenderLoop::followsDriverFrames(const Item *item, const Item *driver)
+{
+    for (; item && item != driver; item = item->parentItem()) {
+        if (item->followsParentFrames()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 Item *RenderLoop::repaintDriver() const

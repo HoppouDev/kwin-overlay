@@ -77,6 +77,8 @@ void WindowOverlayV1Integration::handleOverlayCreated(WindowOverlayV1 *overlay)
 
     auto item = std::make_unique<SurfaceItemWayland>(overlay->surface(), window->windowItem());
     item->setScanoutPreferred(true);
+    // Under adaptive sync the window alone sets the refresh rate; the overlay goes out with its frames.
+    item->setFollowsParentFrames(true);
     window->windowItem()->addSurfaceItemDamageConnects(item.get());
     entry->item = std::move(item);
 

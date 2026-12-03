@@ -266,6 +266,14 @@ public:
     bool ignoresParentEffects() const;
     void setIgnoresParentEffects(bool ignores);
 
+    /**
+     * Whether this item presents with its parent window's frames. While that window drives the
+     * refresh rate (adaptive sync or tearing), a repaint of this item doesn't start a frame of its
+     * own; it is shown with the window's next frame.
+     */
+    bool followsParentFrames() const;
+    void setFollowsParentFrames(bool follows);
+
     void collectItems(QList<QPointer<Item>> &list, LogicalOutput *filter, SceneView *viewFilter);
     void prepareFrame(SceneView *view, LogicalOutput *output, std::chrono::nanoseconds timestamp);
     void framePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp);
@@ -346,6 +354,7 @@ private:
     QList<ItemEffect *> m_itemEffects;
     bool m_excludedFromCapture = false;
     bool m_ignoresParentEffects = false;
+    bool m_followsParentFrames = false;
 
     friend class Scene;
     friend class ItemEffect;

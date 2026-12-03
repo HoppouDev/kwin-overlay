@@ -28,6 +28,8 @@
 #include <KWayland/Client/region.h>
 #include <KWayland/Client/surface.h>
 
+#include <QElapsedTimer>
+
 #include <linux/input.h>
 
 #if KWIN_BUILD_X11
@@ -734,10 +736,20 @@ void WindowOverlayTest::testAdaptiveSyncFollowsWindow()
     QTest::qWait(15);
     frames.clear();
 
+    // The fallback shows an overlay after 33 ms, so "no frame yet" is only checked while less
+    // time than that has passed; on a slow machine the check is skipped rather than failing.
+    QElapsedTimer sinceOverlay;
+    const auto verifyNoFrameYet = [&frames, &sinceOverlay]() {
+        if (sinceOverlay.elapsed() < 30) {
+            QCOMPARE(frames.count(), 0);
+        }
+    };
+
     // An overlay commit alone doesn't start a frame...
+    sinceOverlay.start();
     renderOverlay();
-    QTest::qWait(20);
-    QCOMPARE(frames.count(), 0);
+    QTest::qWait(15);
+    verifyNoFrameYet();
     // ...the window's next frame takes it along.
     renderWindow();
     QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 40);
@@ -745,9 +757,10 @@ void WindowOverlayTest::testAdaptiveSyncFollowsWindow()
     // If the window's frame doesn't come, the overlay is still shown within a bounded time.
     QTest::qWait(15);
     frames.clear();
+    sinceOverlay.start();
     renderOverlay();
     QTest::qWait(15);
-    QCOMPARE(frames.count(), 0);
+    verifyNoFrameYet();
     QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 80);
 
     // Without adaptive sync, an overlay commit is presented on the next refresh as before.

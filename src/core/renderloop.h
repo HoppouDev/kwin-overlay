@@ -112,10 +112,6 @@ public:
      * and its child items are delayed for improved frame pacing.
      */
     Item *repaintDriver() const;
-    /**
-     * Whether @p item, a part of @p driver, presents with the driver's frames instead of starting its own.
-     */
-    static bool followsDriverFrames(const Item *item, const Item *driver);
 
     void timerEvent(QTimerEvent *event) override;
 

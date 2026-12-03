@@ -59,6 +59,9 @@ public:
     int maxPendingFrameCount = 1;
 
     QBasicTimer delayedVrrTimer;
+    // Bounds how long a follower repaint (e.g. a window overlay) waits for the driver's next frame.
+    // Separate from delayedVrrTimer, which other windows' repaints keep restarting.
+    QBasicTimer followerTimer;
 };
 
 } // namespace KWin

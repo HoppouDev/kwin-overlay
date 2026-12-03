@@ -212,8 +212,9 @@ void RenderLoopPrivate::notifyVblank(std::chrono::nanoseconds timestamp)
 
 void RenderLoop::timerEvent(QTimerEvent *event)
 {
-    if (event->timerId() == d->delayedVrrTimer.timerId()) {
+    if (event->timerId() == d->delayedVrrTimer.timerId() || event->timerId() == d->followerTimer.timerId()) {
         d->delayedVrrTimer.stop();
+        d->followerTimer.stop();
         scheduleRepaint(nullptr, nullptr);
     } else {
         QObject::timerEvent(event);
@@ -287,6 +288,19 @@ void RenderLoop::setPresentationSafetyMargin(std::chrono::nanoseconds safetyMarg
     d->safetyMargin = safetyMargin;
 }
 
+/**
+ * Whether @p item, a part of @p driver, presents with the driver's frames instead of starting its own.
+ */
+static bool followsDriverFrames(const Item *item, const Item *driver)
+{
+    for (; item && item != driver; item = item->parentItem()) {
+        if (item->followsParentFrames()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
 {
     if (d->preparingNewFrame) {
@@ -304,13 +318,14 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
             // e.g. a window overlay: it is shown with the window's next frame, so the refresh rate
             // follows the window alone. The timer only bounds the wait if that frame doesn't come,
             // so it isn't restarted by the next follower repaint.
-            if (!d->delayedVrrTimer.isActive()) {
-                d->delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, this);
+            if (!d->followerTimer.isActive()) {
+                d->followerTimer.start(s_delayVrrTimer, Qt::PreciseTimer, this);
             }
             return;
         }
     }
     d->delayedVrrTimer.stop();
+    d->followerTimer.stop();
 
     const bool vrr = d->presentationMode == PresentationMode::AdaptiveSync || d->presentationMode == PresentationMode::AdaptiveAsync;
     const bool tearing = d->presentationMode == PresentationMode::Async || d->presentationMode == PresentationMode::AdaptiveAsync;
@@ -322,16 +337,6 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
     } else {
         d->pendingReschedule = presentNotBefore.value_or(std::chrono::steady_clock::now());
     }
-}
-
-bool RenderLoop::followsDriverFrames(const Item *item, const Item *driver)
-{
-    for (; item && item != driver; item = item->parentItem()) {
-        if (item->followsParentFrames()) {
-            return true;
-        }
-    }
-    return false;
 }
 
 Item *RenderLoop::repaintDriver() const

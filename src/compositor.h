@@ -10,6 +10,7 @@
 #pragma once
 
 #include "core/backendoutput.h"
+#include "core/outputlayer.h"
 #include "core/region.h"
 #include "effect/globals.h"
 #include "kwin_export.h"
@@ -111,8 +112,8 @@ protected:
         bool directScanout = false;
         bool directScanoutOnly = false;
         bool highPriority = false;
-        Region surfaceDamage;
         uint32_t requiredAlphaBits;
+        std::optional<OutputLayerBeginFrameInfo> beginInfo;
     };
     std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> setupLayers(SceneView *primaryView,
                                                                                           LogicalOutput *logicalOutput,

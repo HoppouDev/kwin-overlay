@@ -133,7 +133,6 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(LogicalOutput 
     sceneView.addItemFilter([](Item *item) {
         return item->isExcludedFromCapture();
     });
-    const Rect fullDamage = Rect(QPoint(), buffer->size());
     sceneView.setViewport(screen->geometryF());
     sceneView.setScale(scale);
 
@@ -146,8 +145,8 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(LogicalOutput 
     if (!beginInfo) {
         return std::nullopt;
     }
-    FileDescriptor sync = sceneView.paint(*beginInfo, QPoint(), fullDamage, nullptr);
-    if (!layer.endFrame(fullDamage, sync.duplicate(), nullptr)) {
+    auto [sync, damage] = sceneView.paint(*beginInfo, QPoint(), nullptr);
+    if (!layer.endFrame(damage, sync.duplicate(), nullptr)) {
         return std::nullopt;
     }
 
@@ -200,7 +199,6 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(const Rect &ar
     sceneView.addItemFilter([](Item *item) {
         return item->isExcludedFromCapture();
     });
-    const Rect fullDamage = Rect(QPoint(), buffer->size());
     sceneView.setViewport(area);
     sceneView.setScale(scale);
 
@@ -213,8 +211,8 @@ std::optional<ScreenShotBuffer> ScreenShotManager::takeScreenShot(const Rect &ar
     if (!beginInfo) {
         return std::nullopt;
     }
-    FileDescriptor sync = sceneView.paint(*beginInfo, QPoint(), fullDamage, nullptr);
-    if (!layer.endFrame(fullDamage, sync.duplicate(), nullptr)) {
+    auto [sync, damage] = sceneView.paint(*beginInfo, QPoint(), nullptr);
+    if (!layer.endFrame(damage, sync.duplicate(), nullptr)) {
         return std::nullopt;
     }
 

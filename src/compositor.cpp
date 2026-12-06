@@ -508,10 +508,14 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
     return true;
 }
 
-static bool prepareRendering(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, uint32_t requiredAlphaBits)
+static std::optional<OutputLayerBeginFrameInfo> prepareRendering(RenderView *view,
+                                                                 LogicalOutput *logicalOutput,
+                                                                 BackendOutput *backendOutput,
+                                                                 uint32_t requiredAlphaBits,
+                                                                 const std::shared_ptr<OutputFrame> &frame)
 {
     if (!view->isVisible()) {
-        return false;
+        return std::nullopt;
     }
     auto nativeRect = mapGlobalLogicalToOutputDeviceCoordinates(view->viewport(), logicalOutput, backendOutput);
     // we need to render black bars for mirroring,
@@ -519,7 +523,7 @@ static bool prepareRendering(RenderView *view, LogicalOutput *logicalOutput, Bac
     const QSize renderOffset = backendOutput->transform().map(QSize(view->renderOffset().x(), view->renderOffset().y()));
     nativeRect.adjust(-renderOffset.width(), -renderOffset.height(), renderOffset.width(), renderOffset.height());
     if ((nativeRect & Rect(QPoint(), backendOutput->modeSize())).isEmpty()) {
-        return false;
+        return std::nullopt;
     }
 
     const auto layer = view->layer();
@@ -535,17 +539,17 @@ static bool prepareRendering(RenderView *view, LogicalOutput *logicalOutput, Bac
     layer->setColor(backendOutput->layerBlendingColor()->withHdrMetadata(reference, usedMaxLuminance), RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline{});
     layer->setRequiredAlphaBits(requiredAlphaBits);
     layer->setOpacity(1.0);
-    return layer->preparePresentationTest();
+    return layer->beginFrame(frame.get());
 }
 
-static bool renderLayer(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame, const Region &surfaceDamage)
+static bool renderLayer(RenderView *view,
+                        LogicalOutput *logicalOutput,
+                        BackendOutput *backendOutput,
+                        const OutputLayerBeginFrameInfo &beginInfo,
+                        const std::shared_ptr<OutputFrame> &frame)
 {
-    auto beginInfo = view->layer()->beginFrame(frame.get());
-    if (!beginInfo) {
-        return false;
-    }
-    FileDescriptor sync = view->paint(*beginInfo, view->renderOffset(), surfaceDamage, frame.get());
-    return view->layer()->endFrame(surfaceDamage, std::move(sync), frame.get());
+    auto [sync, repaint] = view->paint(beginInfo, view->renderOffset(), frame.get());
+    return view->layer()->endFrame(repaint, std::move(sync), frame.get());
 }
 
 static OutputLayer *findLayer(std::span<OutputLayer *const> layers, OutputLayerType type)
@@ -679,7 +683,6 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                 .directScanout = false,
                 .directScanoutOnly = false,
                 .highPriority = true,
-                .surfaceDamage = Region(),
                 .requiredAlphaBits = 0,
             });
             if (it != sortedLayers.begin()) {
@@ -725,17 +728,20 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                     outputLayer->setTargetRect(mapGlobalLogicalToOutputDeviceCoordinates(cursorView->viewport(), logicalOutput, backendOutput));
                     outputLayer->setEnabled(true);
                     if (cursorView->needsRepaint()) {
-                        if (!prepareRendering(cursorView, logicalOutput, backendOutput, 8)) {
+                        // TODO give this a valid frame
+                        std::shared_ptr<OutputFrame> frame;
+                        auto info = prepareRendering(cursorView, logicalOutput, backendOutput, 8, frame);
+                        if (!info) {
                             return;
                         }
-                        if (!renderLayer(cursorView, logicalOutput, backendOutput, nullptr, cursorView->collectDamage())) {
+                        if (!renderLayer(cursorView, logicalOutput, backendOutput, *info, frame)) {
                             return;
                         }
                     }
                     if (backendOutput->presentAsync(outputLayer, maxVrrCursorDelay)) {
                         // prevent composite() from also pushing an update with the cursor layer
                         // to avoid adding cursor updates that are synchronized with primary layer updates
-                        outputLayer->resetRepaints();
+                        outputLayer->takeDeviceRepaints();
                     }
                 });
             } else {
@@ -753,7 +759,6 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
             .directScanout = !isCursor,
             .directScanoutOnly = !isCursor,
             .highPriority = isCursor,
-            .surfaceDamage = Region(),
             .requiredAlphaBits = isCursor ? 8u : 0u,
         });
         view->setUnderlay(underlay);
@@ -803,7 +808,11 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
         }
     }
     for (auto &layer : layers) {
-        if (!layer.directScanout && !prepareRendering(layer.view, logicalOutput, backendOutput, layer.requiredAlphaBits)) {
+        if (layer.directScanout) {
+            continue;
+        }
+        layer.beginInfo = prepareRendering(layer.view, logicalOutput, backendOutput, layer.requiredAlphaBits, frame);
+        if (!layer.beginInfo) {
             return std::make_pair(layers, std::unexpected(OutputError{
                                               .code = OutputErrorCode::Other,
                                               .message = QStringLiteral("preparing rendering failed"),
@@ -956,11 +965,8 @@ void Compositor::composite(RenderLoop *renderLoop)
                 continue;
             }
             toUpdate.insert(layer.view->layer());
-            layer.surfaceDamage |= layer.view->collectDamage();
-            layer.surfaceDamage |= layer.view->layer()->deviceRepaints();
-            layer.view->layer()->resetRepaints();
             if (layer.view->layer()->isEnabled() && !layer.directScanout) {
-                if (!renderLayer(layer.view, logicalOutput, output, frame, layer.surfaceDamage)) {
+                if (!renderLayer(layer.view, logicalOutput, output, *layer.beginInfo, frame)) {
                     return std::unexpected(OutputError{
                         .code = OutputErrorCode::Other,
                         .message = QStringLiteral("Rendering a layer failed"),

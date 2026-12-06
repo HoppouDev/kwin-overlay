@@ -923,7 +923,9 @@ SubSurfaceInterface *SurfaceInterface::subSurface() const
 SurfaceInterface *SurfaceInterface::mainSurface()
 {
     if (subSurface()) {
-        return subSurface()->mainSurface()->mainSurface();
+        // An orphaned subsurface (its parent is gone) has no main surface.
+        SurfaceInterface *root = subSurface()->mainSurface();
+        return root ? root->mainSurface() : nullptr;
     }
     if (const WindowOverlayV1 *overlay = d->windowOverlay; overlay && overlay->target()) {
         return overlay->target()->mainSurface();

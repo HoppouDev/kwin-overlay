@@ -16,6 +16,7 @@
 #include "scene/itemrenderer.h"
 #include "scene/surfaceitem.h"
 #include "scene/windowitem.h"
+#include "window.h"
 
 namespace KWin
 {
@@ -510,6 +511,16 @@ void ItemView::setExclusive(bool enable)
     } else {
         m_parentView->removeExclusiveView(this);
         m_item->scheduleRepaint(m_item->rect());
+    }
+    // An effect may draw the window from a cached copy (OffscreenEffect) that now has to include
+    // or leave out this item, so the window counts as damaged.
+    for (Item *ancestor = m_item->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
+        if (auto windowItem = qobject_cast<WindowItem *>(ancestor)) {
+            if (windowItem->hasEffects()) {
+                Q_EMIT windowItem->window()->damaged(windowItem->window());
+            }
+            break;
+        }
     }
 }
 

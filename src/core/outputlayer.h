@@ -150,6 +150,12 @@ public:
      */
     qreal opacity() const;
     void setOpacity(qreal opacity);
+    /**
+     * Whether the colour pipeline carries an effect's colour operations (e.g. inversion), which a
+     * layer has to apply itself rather than leave to a colour description.
+     */
+    bool hasEffectColor() const;
+    void setEffectColor(bool effectColor);
 
     /**
      * Set the required bits for compositing on this plane. Direct scanout is not affected.
@@ -186,6 +192,7 @@ protected:
     QPointer<BackendOutput> m_output;
     uint32_t m_requiredAlphaBits = 0;
     qreal m_opacity = 1.0;
+    bool m_effectColor = false;
     bool m_repaintScheduled = false;
     RenderLoop *m_renderLoop = nullptr;
     int m_zpos = 0;

@@ -276,25 +276,33 @@ static Region mapToDevice(SceneView *view, Item *item, const RegionF &itemLocal)
     return ret;
 }
 
-static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque, SceneView *view)
+enum class Candidacy {
+    None,
+    // Only because it prefers scanout (e.g. a static window overlay): if it can't get a layer it
+    // is composited like any other item, rather than failing the search.
+    Preferred,
+    Required,
+};
+
+static Candidacy candidacyOf(SurfaceItem *item, const Rect &deviceRect, bool isOpaque, SceneView *view)
 {
     if (!item || !item->buffer() || !item->buffer()->dmabufAttributes()) {
-        return false;
-    }
-    // e.g. a window overlay that updates once a second; compositing it would also force the
-    // window below it off direct scanout
-    if (item->isScanoutPreferred()) {
-        return true;
+        return Candidacy::None;
     }
     const bool updatesQuickly = item->frameTimeEstimation().transform([](const auto t) {
         return t < std::chrono::nanoseconds(1'000'000'000) / 20;
     }).value_or(false);
     if (updatesQuickly) {
-        return true;
+        return Candidacy::Required;
     }
     // fullscreen with low enough bandwidth requirements are always good to scanout
     const auto info = FormatInfo::get(item->buffer()->format());
-    return isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect());
+    if (isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect())) {
+        return Candidacy::Required;
+    }
+    // e.g. a window overlay that updates once a second; compositing it would also force the
+    // window below it off direct scanout
+    return item->isScanoutPreferred() ? Candidacy::Preferred : Candidacy::None;
 }
 
 /**
@@ -313,7 +321,8 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
     if (opaque.contains(view->deviceRect())) {
         return true;
     }
-    if (!item || !item->isVisible() || item->opacity() == 0.0 || item->boundingRect().isEmpty()
+    // An invisible window can still carry rigid overlays, which are painted on their own.
+    if (!item || !item->isVisible() || (item->opacity() == 0.0 && !item->hasEffects()) || item->boundingRect().isEmpty()
         || !view->viewport().intersects(item->mapToView(item->boundingRect(), view))) {
         return std::nullopt;
     }
@@ -328,7 +337,8 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
                 if (!(*it)->ignoresParentEffects()) {
                     continue;
                 }
-                if (auto ret = findOverlayCandidates(view, *it, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, opacity * item->opacity(), needsCompositedScene)) {
+                // Painted on their own: neither the window's effects nor its opacity apply.
+                if (auto ret = findOverlayCandidates(view, *it, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, 1.0, needsCompositedScene)) {
                     return ret;
                 }
             }
@@ -351,6 +361,7 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         }
     });
 
+    const bool rigidChildrenSeparate = item->hasEffects() && !effects->hasActiveFullScreenEffect();
     const QList<Item *> children = item->sortedChildItems();
     auto it = children.rbegin();
     for (; it != children.rend(); it++) {
@@ -358,7 +369,9 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         if (child->z() < 0) {
             break;
         }
-        if (auto ret = findOverlayCandidates(view, child, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, opacity, needsCompositedScene)) {
+        // Rigid children of an item with effects are painted on their own, without its opacity.
+        const double childOpacity = rigidChildrenSeparate && child->ignoresParentEffects() ? 1.0 : opacity;
+        if (auto ret = findOverlayCandidates(view, child, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, childOpacity, needsCompositedScene)) {
             return ret;
         }
     }
@@ -378,27 +391,34 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         const bool isOpaque = deviceOpaque.contains(deviceRect);
         // e.g. an inversion that is only correct without alpha
         const auto ownMapping = surfaceItem && hasEffectedAncestor(item) ? item->mapToSceneForScanout(item->rect(), !effects->hasActiveFullScreenEffect()) : std::nullopt;
-        const bool colorRepresentable = !ownMapping || !ownMapping->transform.requiresOpaqueContent || isOpaque;
-        if (!effected.intersects(deviceRect) && colorRepresentable && isCandidate(surfaceItem, deviceRect, isOpaque, view)) {
-            if (occupied.intersects(deviceRect) || (!corners.isEmpty() && corners.top().radius.clips(item->rect(), corners.top().box))) {
-                if (!isOpaque) {
-                    // only fully opaque items can be used as underlays
-                    return false;
-                }
-                underlays.push_back(surfaceItem);
-            } else {
-                overlays.push_back(surfaceItem);
-            }
+        // The same test prepareDirectScanout() applies: the buffer has no alpha channel.
+        const bool colorRepresentable = !ownMapping || !ownMapping->transform.requiresOpaqueContent || !surfaceItem->hasAlphaChannel();
+        const Candidacy candidacy = !effected.intersects(deviceRect) && colorRepresentable ? candidacyOf(surfaceItem, deviceRect, isOpaque, view) : Candidacy::None;
+        bool onLayer = false;
+        if (candidacy != Candidacy::None) {
+            const bool underlay = occupied.intersects(deviceRect) || (!corners.isEmpty() && corners.top().radius.clips(item->rect(), corners.top().box));
             // if the scene will need to be composited, we need a layer to put it on,
             // so the max total number of layers is effectively reduced by one
             const ssize_t effectiveMax = needsCompositedScene ? maxTotalCount - 1 : maxTotalCount;
-            if (overlays.size() + underlays.size() > effectiveMax) {
+            const bool fits = overlays.size() + underlays.size() + 1 <= effectiveMax;
+            if (underlay && !isOpaque) {
+                // only fully opaque items can be used as underlays
+                if (candidacy == Candidacy::Required) {
+                    return false;
+                }
+            } else if (!fits) {
                 // If we have to repaint the primary plane anyways, it's not going to provide an efficiency
                 // or latency improvement to put some but not all quickly updating surfaces on overlays,
                 // at least not with the current way we use them.
-                return false;
+                if (candidacy == Candidacy::Required) {
+                    return false;
+                }
+            } else {
+                (underlay ? underlays : overlays).push_back(surfaceItem);
+                onLayer = true;
             }
-        } else {
+        }
+        if (!onLayer) {
             occupied += deviceRect;
             if (!needsCompositedScene
                 && deviceOpaque.contains(view->deviceRect())
@@ -902,18 +922,24 @@ bool WorkspaceScene::paintWindow(const RenderTarget &renderTarget, const RenderV
 
 bool WorkspaceScene::paintRigidItems(const RenderTarget &renderTarget, const RenderViewport &viewport, WindowItem *item, const Region &deviceRegion)
 {
-    if (deviceRegion.isEmpty()) {
+    // Only a window with effects has its rigid items left out of its own paint; otherwise they
+    // were painted with the window, in their stacking order.
+    if (!m_paintRigidItemsSeparately || !item->hasEffects() || deviceRegion.isEmpty()) {
         return true;
     }
     auto &renderer = m_renderers[painted_delegate->renderDevice()];
+    // Rounded like the renderer places the window itself, so the item lands on the same pixels.
+    const qreal scale = viewport.scale();
+    const QPointF origin(std::round(item->position().x() * scale) / scale, std::round(item->position().y() * scale) / scale);
     const QList<Item *> children = item->sortedChildItems();
     for (Item *child : children) {
-        if (!child->ignoresParentEffects() || !child->isVisible() || !painted_delegate->shouldRenderItem(child)) {
+        if (!child->ignoresParentEffects() || !child->isVisible()) {
             continue;
         }
-        // Identity paint data: the window's effects don't apply, only its position does.
+        // Identity paint data: the window's effects don't apply, only its position does. The
+        // filters skip a child on a plane, or punch its underlay hole here, untransformed.
         WindowPaintData data;
-        data.translate(item->position().x(), item->position().y());
+        data.translate(origin.x(), origin.y());
         const bool ok = renderer->renderItem(renderTarget, viewport, child, PAINT_WINDOW_TRANSFORMED, deviceRegion, data, [this](Item *item) {
             return !painted_delegate->shouldRenderItem(item);
         }, [this](Item *item) {
@@ -940,7 +966,7 @@ bool WorkspaceScene::finalDrawWindow(const RenderTarget &renderTarget, const Ren
 
     auto &renderer = m_renderers[painted_delegate ? painted_delegate->renderDevice() : Compositor::self()->primaryDevice()];
     return renderer->renderItem(renderTarget, viewport, w->windowItem(), mask, deviceRegion, data, [this](Item *item) {
-        if (m_paintRigidItemsSeparately && item->ignoresParentEffects()) {
+        if (m_paintRigidItemsSeparately && item->ignoresParentEffects() && item->parentItem() && item->parentItem()->hasEffects()) {
             return true;
         }
         return painted_delegate && !painted_delegate->shouldRenderItem(item);

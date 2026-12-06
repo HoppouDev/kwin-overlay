@@ -196,6 +196,11 @@ bool WaylandLayer::endFrame(const Region &damagedDeviceRegion, FileDescriptor &&
 
 bool WaylandLayer::earlyScanoutChecks()
 {
+    // A subsurface on the host compositor has no plane alpha and only takes a colour description,
+    // so translucency and effect colour operations have to be composited.
+    if (opacity() < 1.0 || hasEffectColor()) {
+        return false;
+    }
     return test();
 }
 

@@ -2163,7 +2163,7 @@ public:
     bool touchDown(TouchDownEvent *event) override
     {
         auto seat = waylandServer()->seat();
-        auto w = input()->findToplevel(event->pos);
+        auto w = input()->findToplevel(event->pos, WindowOverlayChannel::Touch);
         if (!w) {
             qCCritical(KWIN_CORE) << "Could not touch down, there's no window under" << event->pos;
             return false;
@@ -2919,7 +2919,12 @@ private:
             if (seat->dragSurface() != effectiveSurface) {
                 QMatrix4x4 inputTransformation = dragTarget->inputTransformation();
                 inputTransformation.translate(-QVector3D(effectiveSurface->mapToMainSurface(QPointF(0, 0))));
-                seat->setDragTarget(dropHandler(dragTarget), effectiveSurface, position, inputTransformation);
+                // The surface may be a window overlay of another client: its own data device, if any,
+                // takes the drop, never the target window's.
+                AbstractDropHandler *handler = effectiveSurface->client() == dragTarget->surface()->client()
+                    ? dropHandler(dragTarget)
+                    : seat->dropHandlerForSurface(effectiveSurface);
+                seat->setDragTarget(handler, effectiveSurface, position, inputTransformation);
             } else {
                 seat->notifyDragMotion(position);
             }
@@ -3469,7 +3474,7 @@ void InputRedirection::removeIdleInhibitor(Window *inhibitor)
     }
 }
 
-Window *InputRedirection::findToplevel(const QPointF &pos)
+Window *InputRedirection::findToplevel(const QPointF &pos, WindowOverlayChannel channel)
 {
     if (!Workspace::self()) {
         return nullptr;
@@ -3504,7 +3509,7 @@ Window *InputRedirection::findToplevel(const QPointF &pos)
                 continue;
             }
         }
-        if (window->hitTest(pos)) {
+        if (window->hitTest(pos, channel)) {
             return window;
         }
     } while (it != stacking.begin());
@@ -3698,7 +3703,7 @@ void InputDeviceHandler::updateDecoration()
     Decoration::DecoratedWindowImpl *decoration = nullptr;
     auto hover = m_hover.window.data();
     if (hover && hover->decoratedWindow()) {
-        if (!hover->clientGeometry().contains(position()) && !hover->hitsOverlay(position())) {
+        if (!hover->clientGeometry().contains(position()) && !hover->hitsOverlay(position(), overlayChannel())) {
             // input device above decoration
             decoration = hover->decoratedWindow();
         }
@@ -3715,7 +3720,7 @@ void InputDeviceHandler::update()
 
     Window *window = nullptr;
     if (positionValid()) {
-        window = input()->findToplevel(position());
+        window = input()->findToplevel(position(), overlayChannel());
     }
     // Always set the window at the position of the input device.
     setHover(window);

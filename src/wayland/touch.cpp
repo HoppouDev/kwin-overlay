@@ -45,13 +45,13 @@ TouchInterface::~TouchInterface()
 {
 }
 
-void TouchInterface::sendCancel(SurfaceInterface *surface)
+void TouchInterface::sendCancel(ClientConnection *client)
 {
-    if (!surface) {
+    if (!client) {
         return;
     }
 
-    const auto touchResources = d->touchesForClient(surface->client());
+    const auto touchResources = d->touchesForClient(client);
     for (TouchInterfacePrivate::Resource *resource : touchResources) {
         d->send_cancel(resource->handle);
     }

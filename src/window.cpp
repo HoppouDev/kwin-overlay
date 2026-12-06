@@ -345,26 +345,27 @@ QMatrix4x4 Window::inputTransformation() const
     return m;
 }
 
-bool Window::hitsOverlay(const QPointF &point) const
+bool Window::hitsOverlay(const QPointF &point, WindowOverlayChannel channel) const
 {
     if (!m_surface || m_surface->overlays().isEmpty()) {
         return false;
     }
-    return WindowOverlayV1::containing(m_surface->inputSurfaceAt(mapToLocal(point)));
+    const auto receivers = m_surface->inputReceiversAt(mapToLocal(point), channel);
+    return std::ranges::any_of(receivers, [](const auto &receiver) {
+        return WindowOverlayV1::containing(receiver.first) != nullptr;
+    });
 }
 
-bool Window::hitTest(const QPointF &point) const
+bool Window::hitTest(const QPointF &point, WindowOverlayChannel channel) const
 {
-    if (hitsOverlay(point)) {
-        return true;
-    }
     if (isDecorated()) {
         if (m_decoration.inputRegion.contains(mapToFrame(point))) {
             return true;
         }
     }
     if (m_surface && m_surface->isMapped()) {
-        return m_surface->inputSurfaceAt(mapToLocal(point));
+        // The window's own input surfaces and the overlays that take this channel's input here.
+        return !m_surface->inputReceiversAt(mapToLocal(point), channel).isEmpty();
     }
     return m_bufferGeometry.contains(point);
 }

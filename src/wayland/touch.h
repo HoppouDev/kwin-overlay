@@ -33,7 +33,7 @@ public:
 
     void sendDown(SurfaceInterface *surface, qint32 id, quint32 serial, const QPointF &localPos);
     void sendUp(ClientConnection *client, qint32 id, quint32 serial);
-    void sendCancel(SurfaceInterface *surface);
+    void sendCancel(ClientConnection *client);
     void sendMotion(SurfaceInterface *surface, qint32 id, const QPointF &localPos);
     void sendFrame();
 

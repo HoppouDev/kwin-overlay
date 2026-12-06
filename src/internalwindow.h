@@ -59,7 +59,7 @@ public:
     void destroyWindow() override;
     bool hasPopupGrab() const override;
     void popupDone() override;
-    bool hitTest(const QPointF &point) const override;
+    bool hitTest(const QPointF &point, WindowOverlayChannel channel = WindowOverlayChannel::Pointer) const override;
     void pointerEnterEvent(const QPointF &globalPos) override;
     void pointerLeaveEvent() override;
 

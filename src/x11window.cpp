@@ -4328,9 +4328,9 @@ void X11Window::setShortcutInternal()
 #endif
 }
 
-bool X11Window::hitTest(const QPointF &point) const
+bool X11Window::hitTest(const QPointF &point, WindowOverlayChannel channel) const
 {
-    if (hitsOverlay(point)) {
+    if (hitsOverlay(point, channel)) {
         return true;
     }
     if (isDecorated()) {
@@ -4338,7 +4338,7 @@ bool X11Window::hitTest(const QPointF &point) const
             return true;
         }
     }
-    if (!m_surface || (m_surface->isMapped() && !m_surface->inputSurfaceAt(mapToLocal(point)))) {
+    if (!m_surface || (m_surface->isMapped() && m_surface->inputReceiversAt(mapToLocal(point), channel).isEmpty())) {
         return false;
     }
     return std::ranges::any_of(m_shapeRegion.rects(), [local = mapToLocal(point)](const RectF &rect) {

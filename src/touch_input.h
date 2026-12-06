@@ -34,6 +34,10 @@ class KWIN_EXPORT TouchInputRedirection : public InputDeviceHandler
     Q_OBJECT
 
 public:
+    WindowOverlayChannel overlayChannel() const override
+    {
+        return WindowOverlayChannel::Touch;
+    }
     explicit TouchInputRedirection(InputRedirection *parent);
     ~TouchInputRedirection() override;
 

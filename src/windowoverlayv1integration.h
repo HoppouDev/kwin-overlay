@@ -17,6 +17,7 @@
 namespace KWin
 {
 
+class LockedPointerV1Interface;
 class SurfaceInterface;
 class SurfaceItemWayland;
 class Window;
@@ -51,6 +52,9 @@ private:
         QPointer<SurfaceInterface> surface;
         QList<QMetaObject::Connection> connections;
         QList<QMetaObject::Connection> surfaceConnections;
+        // Locks also turn on and off without a commit (activation, constraint changes).
+        QPointer<LockedPointerV1Interface> trackedLock;
+        QMetaObject::Connection lockConnection;
     };
 
     void handleOverlayCreated(WindowOverlayV1 *overlay);
@@ -66,6 +70,7 @@ private:
     void updatePreferredState(Target *target);
     void updateState(Target *target);
     void updateAllStates();
+    void trackLock(Target *target);
 
     WindowOverlayManagerV1 *m_manager;
     std::map<Window *, std::unique_ptr<Target>> m_targets;

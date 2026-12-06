@@ -28,6 +28,7 @@
 #include "relativepointer_v1_p.h"
 #include "seat_p.h"
 #include "surface.h"
+#include "surface_p.h"
 #include "textinput_v2_p.h"
 #include "textinput_v3_p.h"
 #include "touch_p.h"
@@ -454,8 +455,18 @@ QList<PointerInterface::Receiver> SeatInterfacePrivate::pointerReceiverPositions
     }
     const QPointF localPosition = q->focusedPointerSurfaceTransformation().map(globalPointer.pos);
     const QList<SurfaceInterface *> receivers = pointer->receivers();
+    bool detached = false;
     for (SurfaceInterface *receiver : receivers) {
+        // An overlay detached from the window while a button was held can't be mapped into
+        // anymore; it gets a leave instead of motion at (0, 0).
+        if (receiver->mainSurface() != focusedSurface->mainSurface()) {
+            detached = true;
+            continue;
+        }
         positions.append(PointerInterface::Receiver(receiver, focusedSurface->mapToChild(receiver, localPosition)));
+    }
+    if (detached) {
+        pointer->setReceivers(positions, q->display()->nextSerial());
     }
     return positions;
 }
@@ -1018,12 +1029,13 @@ void SeatInterface::notifyTouchCancel()
         return;
     }
 
+    // Per client: a receiver surface may be gone by now, its client still needs the cancel.
     QSet<ClientConnection *> clients;
     for (const auto &[id, touchPoint] : d->touchPoints) {
-        for (const auto &receiver : std::as_const(touchPoint->receivers)) {
-            if (receiver && !clients.contains(receiver->client())) {
-                clients.insert(receiver->client());
-                d->touch->sendCancel(receiver);
+        for (const auto &client : std::as_const(touchPoint->receiverClients)) {
+            if (client && !clients.contains(client)) {
+                clients.insert(client);
+                d->touch->sendCancel(client);
             }
         }
     }
@@ -1113,12 +1125,25 @@ void SeatInterface::notifyTouchMotion(qint32 id, const QPointF &globalPosition)
     TouchPoint *touchPoint = it->second.get();
     touchPoint->position = globalPosition;
 
-    if (touchPoint->surface) {
+    if (SurfaceInterface *surface = touchPoint->surface) {
         const QPointF localPosition = globalPosition - touchPoint->offset;
-        for (const auto &receiver : std::as_const(touchPoint->receivers)) {
-            if (receiver) {
-                d->touch->sendMotion(receiver, id, touchPoint->surface->mapToChild(receiver, localPosition));
+        for (qsizetype i = 0; i < touchPoint->receivers.size(); ++i) {
+            SurfaceInterface *receiver = touchPoint->receivers[i];
+            if (!receiver) {
+                // The window's own input surface (e.g. a subsurface) went away: carry on with
+                // whatever of the window is under the touch point, as before overlays.
+                if (touchPoint->receiverClients[i] == surface->client()) {
+                    SurfaceInterface *own = SurfaceInterfacePrivate::get(surface)->ownInputSurfaceAt(localPosition);
+                    SurfaceInterface *target = own ? own : surface;
+                    d->touch->sendMotion(target, id, surface->mapToChild(target, localPosition));
+                }
+                continue;
             }
+            // An overlay detached from the window can't be mapped into anymore.
+            if (receiver->mainSurface() != surface->mainSurface()) {
+                continue;
+            }
+            d->touch->sendMotion(receiver, id, surface->mapToChild(receiver, localPosition));
         }
     }
 

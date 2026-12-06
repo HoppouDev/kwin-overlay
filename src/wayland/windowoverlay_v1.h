@@ -7,6 +7,7 @@
 
 #include "core/rect.h"
 #include "kwin_export.h"
+#include "wayland/windowoverlaychannel.h"
 
 #include <QList>
 #include <QObject>
@@ -28,12 +29,6 @@ namespace KWin
 class Display;
 class SurfaceInterface;
 class WindowOverlayV1Private;
-
-enum class WindowOverlayChannel : uint32_t {
-    Pointer = 0,
-    Keyboard = 1,
-    Touch = 2,
-};
 
 enum class WindowOverlayArea : uint32_t {
     None = 0,

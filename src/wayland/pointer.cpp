@@ -61,17 +61,21 @@ const PointerInterfacePrivate::Receiver *PointerInterfacePrivate::cursorOwner() 
     return receivers.isEmpty() ? nullptr : &receivers.first();
 }
 
-bool PointerInterfacePrivate::acceptsCursorRequest(wl_client *client, quint32 serial) const
+const PointerInterfacePrivate::Receiver *PointerInterfacePrivate::cursorRequester(wl_client *client, quint32 serial) const
+{
+    for (const Receiver &receiver : receivers) {
+        if (receiver.surface && receiver.surface->client()->client() == client && receiver.serial == serial) {
+            return &receiver;
+        }
+    }
+    qCDebug(KWIN_CORE, "Denied cursor request from a client that isn't a pointer receiver");
+    return nullptr;
+}
+
+bool PointerInterfacePrivate::ownsCursor(ClientConnection *client) const
 {
     const Receiver *owner = cursorOwner();
-    if (!owner || !owner->surface) {
-        return false;
-    }
-    if (owner->surface->client()->client() != client) {
-        qCDebug(KWIN_CORE, "Denied cursor request from a client that does not own the cursor");
-        return false;
-    }
-    return owner->serial == serial;
+    return owner && owner->surface && owner->surface->client() == client;
 }
 
 PointerInterfacePrivate::CachedCursor &PointerInterfacePrivate::cachedCursor(ClientConnection *client)
@@ -94,8 +98,17 @@ void PointerInterfacePrivate::emitCursor(ClientConnection *client)
     }
     if (it->second.isShape) {
         Q_EMIT q->cursorChanged(it->second.shape);
-    } else if (it->second.surfaceCursor) {
+    } else if (it->second.surfaceCursor && (it->second.hidden || it->second.surfaceCursor->surface())) {
+        // A cursor surface destroyed since is stale; the client sets a new one on its own.
         Q_EMIT q->cursorChanged(it->second.surfaceCursor.get());
+    }
+}
+
+void PointerInterfacePrivate::updateCursorOwner(ClientConnection *previousOwner)
+{
+    const Receiver *owner = cursorOwner();
+    if (owner && owner->surface && owner->surface->client() != previousOwner) {
+        emitCursor(owner->surface->client());
     }
 }
 
@@ -103,10 +116,11 @@ void PointerInterfacePrivate::pointer_set_cursor(Resource *resource, uint32_t se
 {
     SurfaceInterface *surface = nullptr;
 
-    if (!acceptsCursorRequest(resource->client(), serial)) {
+    const Receiver *requester = cursorRequester(resource->client(), serial);
+    if (!requester) {
         return;
     }
-    SurfaceInterface *owner = cursorOwner()->surface;
+    SurfaceInterface *requesterSurface = requester->surface;
 
     if (surface_resource) {
         surface = SurfaceInterface::get(surface_resource);
@@ -126,15 +140,18 @@ void PointerInterfacePrivate::pointer_set_cursor(Resource *resource, uint32_t se
         }
     }
 
-    CachedCursor &cached = cachedCursor(owner->client());
+    CachedCursor &cached = cachedCursor(requesterSurface->client());
     if (!cached.surfaceCursor) {
         cached.surfaceCursor = std::make_unique<PointerSurfaceCursor>();
     }
     cached.isShape = false;
-    cached.surfaceCursor->d->hotspot = QPointF(hotspot_x, hotspot_y) / (owner->serverScale() * owner->clientToCompositorScale());
+    cached.hidden = !surface;
+    cached.surfaceCursor->d->hotspot = QPointF(hotspot_x, hotspot_y) / (requesterSurface->serverScale() * requesterSurface->clientToCompositorScale());
     cached.surfaceCursor->d->surface = surface;
 
-    Q_EMIT q->cursorChanged(cached.surfaceCursor.get());
+    if (ownsCursor(requesterSurface->client())) {
+        Q_EMIT q->cursorChanged(cached.surfaceCursor.get());
+    }
 }
 
 void PointerInterfacePrivate::pointer_release(Resource *resource)
@@ -262,13 +279,17 @@ quint32 PointerInterface::cursorSerial() const
 
 bool PointerInterface::setCursorShape(wl_client *client, quint32 serial, const QByteArray &shape)
 {
-    if (!d->acceptsCursorRequest(client, serial)) {
+    const PointerInterfacePrivate::Receiver *requester = d->cursorRequester(client, serial);
+    if (!requester) {
         return false;
     }
-    PointerInterfacePrivate::CachedCursor &cached = d->cachedCursor(cursorSurface()->client());
+    ClientConnection *requesterClient = requester->surface->client();
+    PointerInterfacePrivate::CachedCursor &cached = d->cachedCursor(requesterClient);
     cached.isShape = true;
     cached.shape = shape;
-    Q_EMIT cursorChanged(shape);
+    if (d->ownsCursor(requesterClient)) {
+        Q_EMIT cursorChanged(shape);
+    }
     return true;
 }
 
@@ -279,7 +300,8 @@ void PointerInterface::sendEnter(SurfaceInterface *surface, const QPointF &posit
 
 void PointerInterface::setReceivers(const QList<Receiver> &receivers, quint32 serial)
 {
-    SurfaceInterface *previousOwner = cursorSurface();
+    SurfaceInterface *previousOwnerSurface = cursorSurface();
+    ClientConnection *previousOwner = previousOwnerSurface ? previousOwnerSurface->client() : nullptr;
 
     bool changed = false;
     QList<ClientConnection *> framedClients;
@@ -321,8 +343,11 @@ void PointerInterface::setReceivers(const QList<Receiver> &receivers, quint32 se
         receiver.serial = serialUsed ? d->seat->display()->nextSerial() : serial;
         serialUsed = true;
         receiver.destroyConnection = connect(surface, &SurfaceInterface::aboutToBeDestroyed, this, [this, surface]() {
+            const PointerInterfacePrivate::Receiver *owner = d->cursorOwner();
+            ClientConnection *previousOwner = owner && owner->surface ? owner->surface->client() : nullptr;
             d->removeReceiver(surface, d->seat->display()->nextSerial());
             Q_EMIT focusedSurfaceChanged();
+            d->updateCursorOwner(previousOwner);
         });
         d->sendEnter(surface, it->second, receiver.serial);
         if (!framedClients.contains(surface->client())) {
@@ -337,11 +362,9 @@ void PointerInterface::setReceivers(const QList<Receiver> &receivers, quint32 se
     }
 
     if (changed) {
-        SurfaceInterface *owner = cursorSurface();
-        if (owner && owner != previousOwner && (!previousOwner || owner->client() != previousOwner->client())) {
-            d->emitCursor(owner->client());
-        }
+        // focusedSurfaceChanged first: CursorImage only listens for cursorChanged while a surface has focus.
         Q_EMIT focusedSurfaceChanged();
+        d->updateCursorOwner(previousOwner);
     }
 }
 

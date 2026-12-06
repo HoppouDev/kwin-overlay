@@ -157,13 +157,16 @@ WindowOverlayV1Integration::Target *WindowOverlayV1Integration::ensureTarget(Win
     }),
         connect(window, &Window::frameGeometryChanged, this, geometryChanged),
         connect(window, &Window::bufferGeometryChanged, this, geometryChanged),
-        connect(window, &Window::clientGeometryChanged, this, [this, window, geometryChanged]() {
+        connect(window, &Window::clientGeometryChanged, this, [this, window, geometryChanged](const RectF &oldGeometry) {
         Target *target = targetFor(window);
         if (!target) {
             return;
         }
-        for (const auto &entry : target->entries) {
-            entry->overlay->sendConfigure(window->clientGeometry().size().toSize());
+        // configure carries the client area size: a move doesn't change it.
+        if (window->clientGeometry().size() != oldGeometry.size()) {
+            for (const auto &entry : target->entries) {
+                entry->overlay->sendConfigure(window->clientGeometry().size().toSize());
+            }
         }
         geometryChanged();
     }),
@@ -214,20 +217,36 @@ void WindowOverlayV1Integration::updateSurface(Target *target)
         Window *window = target->window;
         // Commits can install or remove a pointer lock.
         target->surfaceConnections.append(connect(target->surface, &SurfaceInterface::committed, this, [this, window]() {
-            Target *target = targetFor(window);
-            if (!target) {
-                return;
-            }
-            const LockedPointerV1Interface *lock = target->surface ? target->surface->lockedPointer() : nullptr;
-            const bool locked = lock && lock->isLocked();
-            if (std::ranges::any_of(target->entries, [locked](const auto &entry) {
-                return entry->overlay->isTargetLocked() != locked;
-            })) {
-                updateState(target);
+            if (Target *target = targetFor(window)) {
+                trackLock(target);
             }
         }));
     }
+    trackLock(target);
     updateGeometry(target);
+}
+
+void WindowOverlayV1Integration::trackLock(Target *target)
+{
+    LockedPointerV1Interface *lock = target->surface ? target->surface->lockedPointer() : nullptr;
+    if (lock != target->trackedLock) {
+        disconnect(target->lockConnection);
+        target->trackedLock = lock;
+        if (lock) {
+            Window *window = target->window;
+            target->lockConnection = connect(lock, &LockedPointerV1Interface::lockedChanged, this, [this, window]() {
+                if (Target *target = targetFor(window)) {
+                    trackLock(target);
+                }
+            });
+        }
+    }
+    const bool locked = lock && lock->isLocked();
+    if (std::ranges::any_of(target->entries, [locked](const auto &entry) {
+        return entry->overlay->isTargetLocked() != locked;
+    })) {
+        updateState(target);
+    }
 }
 
 void WindowOverlayV1Integration::removeOverlay(Window *window, WindowOverlayV1 *overlay)
@@ -272,6 +291,7 @@ void WindowOverlayV1Integration::removeTarget(Window *window)
     for (const auto &connection : std::as_const(target->surfaceConnections)) {
         disconnect(connection);
     }
+    disconnect(target->lockConnection);
     if (target->surface) {
         SurfaceInterfacePrivate::get(target->surface)->setOverlays({});
     }
@@ -362,18 +382,26 @@ void WindowOverlayV1Integration::updateState(Target *target)
     Window *window = target->window;
     const bool visible = window->isShown() && window->isOnCurrentDesktop() && window->isOnCurrentActivity() && !waylandServer()->isScreenLocked();
     const bool active = window->isActive();
-    const LockedPointerV1Interface *lock = target->surface ? target->surface->lockedPointer() : nullptr;
-    const bool locked = lock && lock->isLocked();
 
     QList<WindowOverlayV1 *> stack;
     for (const auto &entry : target->entries) {
         entry->overlay->setVisible(visible);
         entry->overlay->setTargetActive(active);
-        entry->overlay->setTargetLocked(locked);
         stack.append(entry->overlay);
     }
     if (target->surface) {
         SurfaceInterfacePrivate::get(target->surface)->setOverlays(stack);
+    }
+
+    // Constraints first: an overlay that takes all pointer input suspends the target's lock, and
+    // the overlays route by the lock state that leaves.
+    if (input() && input()->pointer()) {
+        input()->pointer()->updatePointerConstraints();
+    }
+    const LockedPointerV1Interface *lock = target->surface ? target->surface->lockedPointer() : nullptr;
+    const bool locked = lock && lock->isLocked();
+    for (WindowOverlayV1 *overlay : std::as_const(stack)) {
+        overlay->setTargetLocked(locked);
     }
 
     for (WindowOverlayV1 *overlay : std::as_const(stack)) {
@@ -384,9 +412,10 @@ void WindowOverlayV1Integration::updateState(Target *target)
 
     SeatInterface *seat = waylandServer()->seat();
     seat->updatePointerFocus();
-    seat->updateKeyboardFocus();
-    if (input() && input()->pointer()) {
-        input()->pointer()->updatePointerConstraints();
+    // While a window is being deactivated its keyboard focus is about to move away; re-routing it
+    // now would hand the keys back to it for a moment (a spurious enter with the keys held).
+    if (active) {
+        seat->updateKeyboardFocus();
     }
 }
 

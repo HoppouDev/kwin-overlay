@@ -18,6 +18,7 @@
 #include "scene/borderradius.h"
 #include "utils/common.h"
 #include "utils/gravity.h"
+#include "wayland/windowoverlaychannel.h"
 
 #include <functional>
 #include <memory>
@@ -890,9 +891,9 @@ public:
      */
     QPointF mapToLocal(const QPointF &point) const;
     /**
-     * Whether a window overlay takes the input at @p point, which is in global coordinates.
+     * Whether a window overlay takes the input of @p channel at @p point, in global coordinates.
      */
-    bool hitsOverlay(const QPointF &point) const;
+    bool hitsOverlay(const QPointF &point, WindowOverlayChannel channel = WindowOverlayChannel::Pointer) const;
     QPointF mapFromLocal(const QPointF &point) const;
 
     /*!
@@ -1083,7 +1084,10 @@ public:
     /*!
      * Returns \c true if the window can accept input at the specified position \a point.
      */
-    virtual bool hitTest(const QPointF &point) const;
+    /**
+     * Whether the window, including its overlays, takes input of @p channel at @p point.
+     */
+    virtual bool hitTest(const QPointF &point, WindowOverlayChannel channel = WindowOverlayChannel::Pointer) const;
 
     /*!
      * The window has a popup grab. This means that when it got mapped the

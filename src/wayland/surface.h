@@ -9,6 +9,7 @@
 #include "core/colorspace.h"
 #include "core/output.h"
 #include "core/renderbackend.h"
+#include "wayland/windowoverlaychannel.h"
 
 #include <QObject>
 
@@ -29,7 +30,6 @@ class SlideInterface;
 class SubSurfaceInterface;
 class SurfaceInterfacePrivate;
 class WindowOverlayV1;
-enum class WindowOverlayChannel : uint32_t;
 class Transaction;
 class SyncReleasePoint;
 class RawSurfaceAttachedState;

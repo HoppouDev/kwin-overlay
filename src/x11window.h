@@ -236,7 +236,7 @@ public:
 
     quint64 surfaceSerial() const;
 
-    bool hitTest(const QPointF &point) const override;
+    bool hitTest(const QPointF &point, WindowOverlayChannel channel = WindowOverlayChannel::Pointer) const override;
 
 public Q_SLOTS:
     void closeWindow() override;

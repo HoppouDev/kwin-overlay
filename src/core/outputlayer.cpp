@@ -234,6 +234,16 @@ void OutputLayer::setOpacity(qreal opacity)
     m_opacity = opacity;
 }
 
+bool OutputLayer::hasEffectColor() const
+{
+    return m_effectColor;
+}
+
+void OutputLayer::setEffectColor(bool effectColor)
+{
+    m_effectColor = effectColor;
+}
+
 void OutputLayer::setRequiredAlphaBits(uint32_t bits)
 {
     m_requiredAlphaBits = bits;

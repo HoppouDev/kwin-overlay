@@ -326,6 +326,15 @@ bool OffscreenEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
     quads.append(quad);
     apply(window, mask, data, quads);
 
+    // The cached texture is shared by every view, but a capture view leaves out items hidden from
+    // capture (window overlays), so such a window is drawn afresh for each view.
+    const QList<Item *> children = window->windowItem()->childItems();
+    if (std::ranges::any_of(children, [](const Item *child) {
+        return child->isExcludedFromCapture();
+    })) {
+        offscreenData->setDirty();
+    }
+
     if (!offscreenData->maybeRender(window)) {
         return false;
     }

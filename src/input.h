@@ -10,6 +10,7 @@
 */
 #pragma once
 #include "config-kwin.h"
+#include "wayland/windowoverlaychannel.h"
 
 #include "core/inputdevice.h"
 #include <QObject>
@@ -150,7 +151,7 @@ public:
     void addIdleInhibitor(Window *inhibitor);
     void removeIdleInhibitor(Window *inhibitor);
 
-    Window *findToplevel(const QPointF &pos);
+    Window *findToplevel(const QPointF &pos, WindowOverlayChannel channel = WindowOverlayChannel::Pointer);
     GlobalShortcutsManager *shortcuts() const
     {
         return m_shortcuts;
@@ -544,6 +545,13 @@ protected:
     virtual bool positionValid() const
     {
         return true;
+    }
+    /**
+     * The window overlay input channel this device's input goes through, for hit testing.
+     */
+    virtual WindowOverlayChannel overlayChannel() const
+    {
+        return WindowOverlayChannel::Pointer;
     }
     virtual bool focusUpdatesBlocked()
     {

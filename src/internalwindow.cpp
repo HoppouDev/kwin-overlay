@@ -68,9 +68,9 @@ bool InternalWindow::isClient() const
     return true;
 }
 
-bool InternalWindow::hitTest(const QPointF &point) const
+bool InternalWindow::hitTest(const QPointF &point, WindowOverlayChannel channel) const
 {
-    if (!Window::hitTest(point)) {
+    if (!Window::hitTest(point, channel)) {
         return false;
     }
 

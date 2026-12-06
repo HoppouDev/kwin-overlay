@@ -496,6 +496,7 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
     }
     layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), blendingColor, candidate->renderingIntent(), bufferType, effectColor));
     layer->setOpacity(transform.opacity);
+    layer->setEffectColor(!transform.color.isEmpty());
     if (!layer->earlyScanoutChecks()) {
         return false;
     }
@@ -539,6 +540,7 @@ static std::optional<OutputLayerBeginFrameInfo> prepareRendering(RenderView *vie
     layer->setColor(backendOutput->layerBlendingColor()->withHdrMetadata(reference, usedMaxLuminance), RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline{});
     layer->setRequiredAlphaBits(requiredAlphaBits);
     layer->setOpacity(1.0);
+    layer->setEffectColor(false);
     return layer->beginFrame(frame.get());
 }
 

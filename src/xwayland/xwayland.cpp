@@ -250,9 +250,12 @@ public:
                 return false;
             }
         }
-        // An overlay blocks the keyboard of an XWayland window, so don't leak the keys through eavesdropping.
-        if (const SurfaceInterface *target = waylandServer()->seat()->focusedKeyboardSurface(); target && target->client() == xwaylandClient) {
-            return false;
+        // An overlay blocks the keyboard of an XWayland window, so don't leak new keys through
+        // eavesdropping. A release still goes through: Xwayland saw the press and needs it.
+        if (event->state != KeyboardKeyState::Released) {
+            if (const SurfaceInterface *target = waylandServer()->seat()->focusedKeyboardSurface(); target && target->client() == xwaylandClient) {
+                return false;
+            }
         }
 
         if (event->state == KeyboardKeyState::Pressed) {

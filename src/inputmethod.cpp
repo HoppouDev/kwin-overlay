@@ -349,7 +349,8 @@ void InputMethod::handleFocusedSurfaceChanged()
     auto seat = waylandServer()->seat();
     SurfaceInterface *focusedSurface = seat->focusedTextInputSurface();
 
-    setTrackedWindow(waylandServer()->findWindow(focusedSurface));
+    // The text input surface can be a window overlay, which belongs to its target window.
+    setTrackedWindow(waylandServer()->findWindow(focusedSurface ? focusedSurface->mainSurface() : nullptr));
 
     const auto client = focusedSurface ? focusedSurface->client() : nullptr;
     bool ret = seat->textInputV2()->clientSupportsTextInput(client)

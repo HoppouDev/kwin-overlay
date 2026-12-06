@@ -145,7 +145,8 @@
 
     <request name="destroy" type="destructor">
       <description summary="remove the overlay">
-        The surface is unmapped from the window and loses the overlay role.
+        The surface is unmapped from the window. Like other wl_surface roles,
+        the overlay role stays; the surface can be given a new overlay object.
       </description>
     </request>
 

@@ -92,6 +92,8 @@ private Q_SLOTS:
     void testKeyboardRegionError();
     void testSecondOverlayError();
     void testAdaptiveSyncFollowsWindow();
+    void testDetachedDuringGrab();
+    void testCursorOfLowerReceiver();
 #if KWIN_BUILD_X11
     void testXwaylandTarget();
 #endif
@@ -696,6 +698,71 @@ void WindowOverlayTest::testSecondOverlayError()
     auto second = std::make_unique<Test::WindowOverlayV1>(m_b->connection->windowOverlayManager->get_overlay(*b.surface, m_window->internalId().toString()));
     QVERIFY(errorSpy.wait());
     QCOMPARE(m_b->connection->connection->errorCode(), EPROTO);
+}
+
+void WindowOverlayTest::testDetachedDuringGrab()
+{
+    // A held button freezes the receivers. If the overlay is detached meanwhile, it gets a leave,
+    // not motion it can no longer be mapped into.
+    OverlaySurface b = createOverlay(m_b.get(), m_window, QRect(0, 0, 50, 50));
+    QTRY_COMPARE(b.overlay->inputState(Overlay::channel_pointer), std::optional<uint32_t>(Overlay::state_exclusive));
+
+    QSignalSpy bEntered(m_b->pointer.get(), &Test::WlPointer::entered);
+    QSignalSpy bLeft(m_b->pointer.get(), &Test::WlPointer::left);
+    QSignalSpy bMotion(m_b->pointer.get(), &Test::WlPointer::motion);
+    quint32 timestamp = 0;
+    Test::pointerMotion(QPointF(120, 120), timestamp++);
+    QVERIFY(bEntered.wait());
+    Test::pointerButtonPressed(BTN_LEFT, timestamp++);
+
+    b.overlay.reset();
+    m_b->connection->sync();
+    QTRY_VERIFY(m_window->surface()->overlays().isEmpty());
+
+    Test::pointerMotion(QPointF(130, 130), timestamp++);
+    QTRY_COMPARE(bLeft.count(), 1);
+    QVERIFY(std::ranges::none_of(bMotion, [](const QList<QVariant> &args) {
+        return args.at(0).toPointF() == QPointF(0, 0);
+    }));
+    Test::pointerButtonReleased(BTN_LEFT, timestamp++);
+}
+
+void WindowOverlayTest::testCursorOfLowerReceiver()
+{
+    // The window sets its cursor while an overlay owns it: it's remembered and shown once the
+    // window owns the cursor again.
+    OverlaySurface b = createOverlay(m_b.get(), m_window, QRect(0, 0, 50, 50));
+    b.overlay->set_input(Overlay::channel_pointer, Overlay::area_all, Overlay::propagation_pass);
+    b.surface->commit(KWayland::Client::Surface::CommitFlag::None);
+    QTRY_COMPARE(b.overlay->inputState(Overlay::channel_pointer), std::optional<uint32_t>(Overlay::state_shared));
+
+    QSignalSpy aEntered(m_a->pointer.get(), &Test::WlPointer::entered);
+    quint32 timestamp = 0;
+    Test::pointerMotion(QPointF(150, 150), timestamp++);
+    QTRY_COMPARE(aEntered.count(), 1);
+
+    PointerInterface *pointer = waylandServer()->seat()->pointer();
+    QTRY_COMPARE(pointer->cursorSurface(), serverOverlay(0)->surface());
+    QList<PointerCursor> cursors;
+    connect(pointer, &PointerInterface::cursorChanged, this, [&cursors](const PointerCursor &cursor) {
+        cursors.append(cursor);
+    });
+
+    auto aCursor = Test::createSurface(m_a->connection->compositor);
+    Test::render(m_a->connection->shm, aCursor.get(), QSize(8, 8), Qt::green);
+    m_a->pointer->setCursor(aCursor.get());
+    m_a->connection->sync();
+    QTest::qWait(50);
+    QVERIFY(cursors.isEmpty());
+
+    b.overlay->set_input(Overlay::channel_pointer, Overlay::area_none, Overlay::propagation_pass);
+    b.surface->commit(KWayland::Client::Surface::CommitFlag::None);
+    QTRY_COMPARE(pointer->cursorSurface(), m_window->surface());
+    QTRY_VERIFY(!cursors.isEmpty());
+    const auto surfaceCursor = std::get_if<PointerSurfaceCursor *>(&cursors.last());
+    QVERIFY(surfaceCursor);
+    QVERIFY((*surfaceCursor)->surface());
+    QCOMPARE((*surfaceCursor)->surface()->client(), m_window->surface()->client());
 }
 
 void WindowOverlayTest::testAdaptiveSyncFollowsWindow()

@@ -77,6 +77,8 @@ public:
         std::unique_ptr<PointerSurfaceCursor> surfaceCursor;
         QByteArray shape;
         bool isShape = false;
+        // The client asked for no cursor, as opposed to a cursor surface that was destroyed since.
+        bool hidden = false;
         QMetaObject::Connection clientDestroyConnection;
     };
 
@@ -85,9 +87,18 @@ public:
      * The receiver that may set the cursor: the topmost one.
      */
     const Receiver *cursorOwner() const;
-    bool acceptsCursorRequest(wl_client *client, quint32 serial) const;
+    /**
+     * The receiver whose client may set its cursor with @p serial: any current receiver, with its
+     * own enter serial. Only the owner's cursor is shown; the others are remembered for later.
+     */
+    const Receiver *cursorRequester(wl_client *client, quint32 serial) const;
+    bool ownsCursor(ClientConnection *client) const;
     CachedCursor &cachedCursor(ClientConnection *client);
     void emitCursor(ClientConnection *client);
+    /**
+     * Shows the owner's remembered cursor if the owning client is no longer @p previousOwner.
+     */
+    void updateCursorOwner(ClientConnection *previousOwner);
     // With @p frame false the caller sends the frame, so a leave and an enter for the same
     // client end up in one frame.
     void removeReceiver(SurfaceInterface *surface, quint32 serial, bool frame = true);

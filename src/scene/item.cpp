@@ -813,7 +813,8 @@ std::optional<Item::ScanoutMapping> Item::mapToSceneForScanout(const RectF &rect
             mapped.translate(item->position());
         }
         mapping.sceneRect = mapped;
-        if (separateRigidItems && item->ignoresParentEffects()) {
+        // Only a parent with effects paints its rigid children on their own.
+        if (separateRigidItems && item->ignoresParentEffects() && item->parentItem() && item->parentItem()->hasEffects()) {
             // Painted on its own after its parent: the parent's effects and opacity don't apply.
             effectsApply = false;
         }
